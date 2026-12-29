@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+import anthropic
 import httpx
 import openai
 
@@ -80,11 +81,11 @@ def classify_unit_model_failure(
         if isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
             return UnitModelFailure(MODEL_HTTP_ERROR, stage, http_status=status, provider_error_code=cause.code)
         return UnitModelFailure(MODEL_CALL_FAILED, stage, provider_error_code=cause.code)
-    if isinstance(cause, (openai.APITimeoutError, httpx.TimeoutException)):
+    if isinstance(cause, (openai.APITimeoutError, anthropic.APITimeoutError, httpx.TimeoutException)):
         return UnitModelFailure(MODEL_REQUEST_TIMEOUT, stage)
-    if isinstance(cause, openai.APIResponseValidationError):
+    if isinstance(cause, (openai.APIResponseValidationError, anthropic.APIResponseValidationError)):
         return UnitModelFailure(MODEL_RESPONSE_INVALID, stage, http_status=_status(cause))
-    if isinstance(cause, openai.APIStatusError):
+    if isinstance(cause, (openai.APIStatusError, anthropic.APIStatusError)):
         status = _status(cause)
         if status is not None and 400 <= status <= 599:
             return UnitModelFailure(
@@ -95,7 +96,7 @@ def classify_unit_model_failure(
             MODEL_CALL_FAILED, stage, http_status=status,
             provider_error_code=_provider_code(cause),
         )
-    if isinstance(cause, (openai.APIConnectionError, httpx.TransportError)):
+    if isinstance(cause, (openai.APIConnectionError, anthropic.APIConnectionError, httpx.TransportError)):
         return UnitModelFailure(MODEL_CONNECTION_FAILED, stage)
     if isinstance(cause, openai.APIError):
         return UnitModelFailure(
@@ -166,5 +167,10 @@ def _status(cause: Exception) -> int | None:
 def _provider_code(cause: Exception) -> str | None:
     """仅读取 SDK 的结构化错误字段并按白名单收窄。"""
 
-    value = cause.code if isinstance(cause, openai.APIError) else None
+    if isinstance(cause, openai.APIError):
+        value = cause.code
+    elif isinstance(cause, anthropic.APIStatusError):
+        value = cause.type
+    else:
+        return None
     return value if isinstance(value, str) and _PROVIDER_CODE.fullmatch(value) else None

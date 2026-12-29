@@ -293,40 +293,41 @@ class ModelTimingCallbackTests(unittest.TestCase):
     """用固定时钟验证模型回调的终态、隔离和 Usage 保持。"""
 
     def test_terminal_timing_usage_and_idempotence(self):
-        """OpenAI 流式、非流式、失败和取消保持原始用量与唯一终态。"""
-        for output, error in ((True, None), (False, None), (True, ValueError()),
-                              (False, CancelledError()), (True, CancelledError())):
-            with self.subTest(output=output, error=error):
-                callback = BuildModelUsageCallback("openai", "test")
-                span = observe.Span(observe.BuildTrace({}, {}), "model_inference", "model", started=0)
-                response = LLMResult(generations=[[ChatGeneration(message=AIMessage(
-                    content="final", usage_metadata={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}))]])
-                with patch("app.observability.model_usage_callback.start_model", return_value=span), patch(
-                    "app.observability.model_usage_callback.monotonic_ns", return_value=2_600_000,
-                ) as clock, patch.object(observe.telemetry, "publish") as publish:
-                    callback.on_chat_model_start({}, [], run_id="a")
-                    callback.on_llm_new_token("", run_id="a")
-                    if output:
-                        callback.on_llm_new_token("x", run_id="a")
-                    clock.return_value = 9_000_000
-                    callback.on_llm_new_token("", run_id="a", chunk=ChatGenerationChunk(message=AIMessageChunk(
-                        content="", usage_metadata={"input_tokens": 4, "output_tokens": 2, "total_tokens": 6})))
-                    clock.return_value = 10_900_000
-                    if error is None:
+        """含 Anthropic 的流式、非流式、失败和取消保持原始用量与唯一终态。"""
+        for provider in ("openai", "anthropic"):
+            for output, error in ((True, None), (False, None), (True, ValueError()),
+                                  (False, CancelledError()), (True, CancelledError())):
+                with self.subTest(provider=provider, output=output, error=error):
+                    callback = BuildModelUsageCallback(provider, "test")
+                    span = observe.Span(observe.BuildTrace({}, {}), "model_inference", "model", started=0)
+                    response = LLMResult(generations=[[ChatGeneration(message=AIMessage(
+                        content="final", usage_metadata={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7}))]])
+                    with patch("app.observability.model_usage_callback.start_model", return_value=span), patch(
+                        "app.observability.model_usage_callback.monotonic_ns", return_value=2_600_000,
+                    ) as clock, patch.object(observe.telemetry, "publish") as publish:
+                        callback.on_chat_model_start({}, [], run_id="a")
+                        callback.on_llm_new_token("", run_id="a")
+                        if output:
+                            callback.on_llm_new_token("x", run_id="a")
+                        clock.return_value = 9_000_000
+                        callback.on_llm_new_token("", run_id="a", chunk=ChatGenerationChunk(message=AIMessageChunk(
+                            content="", usage_metadata={"input_tokens": 4, "output_tokens": 2, "total_tokens": 6})))
+                        clock.return_value = 10_900_000
+                        if error is None:
+                            callback.on_llm_end(response, run_id="a")
+                        else:
+                            callback.on_llm_error(error, run_id="a", response=response)
+                        callback.on_llm_new_token("late", run_id="a")
                         callback.on_llm_end(response, run_id="a")
-                    else:
-                        callback.on_llm_error(error, run_id="a", response=response)
-                    callback.on_llm_new_token("late", run_id="a")
-                    callback.on_llm_end(response, run_id="a")
-                    callback.on_llm_error(ValueError(), run_id="a")
-                publish.assert_called_once()
-                data = publish.call_args.args[0]["data"]
-                self.assertEqual(data["duration_ms"], 10)
-                self.assertEqual(data["model"]["ttft_ms"], 2 if output else None)
-                self.assertEqual(data["model"]["output_duration_ms"], 8 if output else None)
-                self.assertEqual(data["model"]["total_tokens"], 6)
-                self.assertEqual(data["status"], "completed" if error is None else "cancelled" if isinstance(error, CancelledError) else "failed")
-                self.assertFalse(callback.inflight)
+                        callback.on_llm_error(ValueError(), run_id="a")
+                    publish.assert_called_once()
+                    data = publish.call_args.args[0]["data"]
+                    self.assertEqual(data["duration_ms"], 10)
+                    self.assertEqual(data["model"]["ttft_ms"], 2 if output else None)
+                    self.assertEqual(data["model"]["output_duration_ms"], 8 if output else None)
+                    self.assertEqual(data["model"]["total_tokens"], 7 if provider == "anthropic" else 6)
+                    self.assertEqual(data["status"], "completed" if error is None else "cancelled" if isinstance(error, CancelledError) else "failed")
+                    self.assertFalse(callback.inflight)
 
     def test_concurrent_ids_eviction_and_observation_failure(self):
         """并发 run 独立，淘汰用真实边界，观测错误不能丢弃 Usage。"""

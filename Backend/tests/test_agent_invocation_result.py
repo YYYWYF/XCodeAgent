@@ -116,12 +116,12 @@ class AgentInvocationResultTests(unittest.TestCase):
         self.assertEqual(result.model_name_source, "unknown")
 
     def test_placeholder_model_name_is_never_provider_name(self):
-        """占位模型名明确标记为配置来源，同时保留 OpenAI 终止原因。"""
+        """占位模型名明确标记为配置来源；Anthropic 终止原因也保留。"""
         result = self.call(ResultAgent([AIMessage(content="", response_metadata={
-            "model_name": "studio-model", "finish_reason": "length",
+            "model_name": "studio-model", "stop_reason": "max_tokens",
         })]))
         self.assertEqual(result.model_name_source, "configured")
-        self.assertEqual(result.finish_reason, "length")
+        self.assertEqual(result.stop_reason, "max_tokens")
 
     def test_default_string_and_original_exceptions_are_preserved(self):
         """未启用结构化模式的调用方继续收到字符串，并保留原异常传播。"""

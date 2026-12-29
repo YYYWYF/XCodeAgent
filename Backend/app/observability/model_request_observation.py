@@ -86,17 +86,27 @@ def request_facts(payload):
                 blocks.append(signature)
             message_bytes += size
             role = message.get("role") if isinstance(message, dict) else None
+            nested_tool_bytes = 0
             if isinstance(message, dict):
                 if role == "tool" or message.get("type") == "function_call_output":
                     tool_id = safe_tool_id(message.get("tool_call_id") or message.get("call_id"))
                     if tool_id is not None and len(injected) < 16:
                         injected[tool_id] = size
+                body = message.get("content")
+                for part in body if isinstance(body, list) else ():
+                    if isinstance(part, dict) and part.get("type") == "tool_result":
+                        tool_id = safe_tool_id(part.get("tool_use_id"))
+                        part_bytes = serialized_size(part)
+                        nested_tool_bytes += part_bytes
+                        if tool_id is not None and len(injected) < 16:
+                            injected[tool_id] = part_bytes
             if role in ("system", "developer"):
                 fields["request_system_bytes"] += size
             elif role == "tool" or isinstance(message, dict) and message.get("type") == "function_call_output":
                 tool_bytes += size
             else:
-                dynamic_bytes += size
+                tool_bytes += nested_tool_bytes
+                dynamic_bytes += size - nested_tool_bytes
             if prefix and role in ("system", "developer"):
                 prefix_digest = digest.copy()
             else:

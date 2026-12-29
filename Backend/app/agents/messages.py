@@ -70,7 +70,7 @@ def last_agent_text(result: dict[str, Any]) -> str:
 
 
 def _coerce_content_text(content: Any) -> str:
-    """把模型消息 content 规整为纯文本，正确处理 LangChain 的 content block 列表。
+    """把模型消息 content 规整为纯文本，正确处理 Anthropic 的 content block 列表。
 
     content 可能是纯字符串，也可能是 content block 列表（如
     ``[{"type": "text", "text": "..."}]``）。后者若直接 ``str()`` 会得到
@@ -126,7 +126,7 @@ def extract_candidate_text(content: Any) -> str:
 def extract_chunk_thinking_text(chunk: Any) -> str:
     """从 LangChain 流式 chunk 中提取思考/推理增量文本，不触碰可见正文。
 
-    兼容 GLM/Kimi 的 content block 列表（thinking / reasoning block）
+    兼容 Anthropic/GLM/Kimi 的 content block 列表（thinking / reasoning block）
     以及 OpenAI 兼容协议的 additional_kwargs.reasoning_content / reasoning。
     """
 

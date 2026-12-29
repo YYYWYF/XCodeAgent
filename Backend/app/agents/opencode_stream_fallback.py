@@ -3,16 +3,17 @@
 from typing import Any
 from urllib.parse import urlparse
 
+import anthropic
 import openai
 
 
 def nonstream_fallback(model: Any, error: Exception) -> Any | None:
     """无输出的明确路由拒绝只补发一次非流式请求，保留会话、模型和所有业务参数。"""
 
-    base = str(getattr(model, "openai_api_base", ""))
+    base = str(getattr(model, "openai_api_base", None) or getattr(model, "anthropic_api_url", ""))
     if urlparse(base).hostname != "opencode.ai" or not model.streaming or model.disable_streaming:
         return None
-    if not isinstance(error, openai.APIStatusError) or error.status_code != 400:
+    if not isinstance(error, (openai.APIStatusError, anthropic.APIStatusError)) or error.status_code != 400:
         return None
     body = error.body
     detail = body.get("error", body) if isinstance(body, dict) else {}

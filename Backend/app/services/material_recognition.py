@@ -13,7 +13,9 @@ from io import BytesIO
 from typing import Any, Awaitable, Callable, Literal
 from uuid import uuid4
 
+import anthropic
 import httpx
+import httpx2
 import openai
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -204,39 +206,73 @@ async def _stream_text(
             raise MaterialRecognitionError("图片识别返回过长，请减少截图或分开识别后重试。")
         parts.append(text)
 
-    timeout = openai.Timeout(settings.material_model_timeout_seconds, connect=10.0)
-    async with openai.DefaultAsyncHttpxClient(timeout=timeout, trust_env=settings.model_trust_env,
-                                              follow_redirects=False) as http:
-        client = openai.AsyncOpenAI(base_url=settings.model_base_url, api_key=settings.model_api_key,
-            max_retries=0, default_headers=headers, http_client=http, timeout=timeout)
-        content = prompt if repair_prompt is not None else [{"type": "text", "text": prompt}, *[
-            {"type": "image_url", "image_url": {"url": f"data:{item.media_type};base64,"
-                f"{base64.b64encode(item.pixels).decode('ascii')}", "detail": "high"}} for item in images]]
-        stream = await client.chat.completions.create(model=settings.model_api_name, max_tokens=_output_max_tokens(settings),
-            stream=True, messages=[{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": content}])
-        async with stream:
-            await report("connected", "上游已建立响应流，等待模型分析或返回结果…", 30)
-            async for chunk in stream:
-                if not chunk.choices:
-                    continue
-                choice = chunk.choices[0]
-                reasoning_piece = next(
-                    (value for key in REASONING_KEYS if isinstance((value := getattr(choice.delta, key, None)), str) and value),
-                    "",
-                )
-                if reasoning_piece:
-                    record_material_live_chunk("thinking", reasoning_piece)
-                    await report("analyzing", "已收到模型分析增量，正在识别页面和布局…", 45)
-                    await flush_material_live_stream()
-                if choice.finish_reason == "length":
+    if settings.model_provider == "anthropic":
+        timeout = anthropic.Timeout(settings.material_model_timeout_seconds, connect=10.0)
+        options = {} if settings.model_trust_env else {"transport": httpx2.AsyncHTTPTransport(trust_env=False)}
+        async with anthropic.DefaultAsyncHttpxClient(timeout=timeout, trust_env=settings.model_trust_env,
+                                                     follow_redirects=False, **options) as http:
+            client = anthropic.AsyncAnthropic(base_url=settings.model_base_url, api_key=settings.model_api_key,
+                max_retries=0, default_headers={"anthropic-version": settings.anthropic_api_version, **headers},
+                http_client=http, timeout=timeout)
+            content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            if repair_prompt is None:
+                content.extend({"type": "image", "source": {"type": "base64", "media_type": item.media_type,
+                    "data": base64.b64encode(item.pixels).decode("ascii")}} for item in images)
+            system = _SYSTEM_PROMPT + ("\n本轮只修复上轮文本结构。" if repair_prompt is not None else "")
+            async with client.messages.stream(model=settings.model_api_name, max_tokens=_output_max_tokens(settings),
+                    system=system, messages=[{"role": "user", "content": content}]) as stream:
+                await report("connected", "上游已建立响应流，等待模型分析或返回结果…", 30)
+                async for event in stream:
+                    if event.type != "content_block_delta":
+                        continue
+                    if event.delta.type == "thinking_delta" and event.delta.thinking:
+                        record_material_live_chunk("thinking", event.delta.thinking)
+                        await report("analyzing", "已收到模型分析增量，正在识别页面和布局…", 45)
+                        await flush_material_live_stream()
+                    elif event.delta.type == "text_delta" and event.delta.text:
+                        collect(event.delta.text)
+                        record_material_live_chunk("output", event.delta.text)
+                        await report("receiving", "已收到模型识别结果，正在接收完整内容…", 70)
+                        await flush_material_live_stream()
+                message = await stream.get_final_message()
+                if message.stop_reason == "max_tokens":
                     raise MaterialRecognitionError("图片识别结果超出模型输出预算，请减少截图内容后重试。")
-                if choice.finish_reason == "content_filter":
+                if message.stop_reason == "refusal":
                     raise MaterialRecognitionError("识图模型拒绝了本次请求，请核对材料或更换识图模型。")
-                if choice.delta.content:
-                    collect(choice.delta.content)
-                    record_material_live_chunk("output", choice.delta.content)
-                    await report("receiving", "已收到模型识别结果，正在接收完整内容…", 70)
-                    await flush_material_live_stream()
+    else:
+        timeout = openai.Timeout(settings.material_model_timeout_seconds, connect=10.0)
+        async with openai.DefaultAsyncHttpxClient(timeout=timeout, trust_env=settings.model_trust_env,
+                                                  follow_redirects=False) as http:
+            client = openai.AsyncOpenAI(base_url=settings.model_base_url, api_key=settings.model_api_key,
+                max_retries=0, default_headers=headers, http_client=http, timeout=timeout)
+            content = prompt if repair_prompt is not None else [{"type": "text", "text": prompt}, *[
+                {"type": "image_url", "image_url": {"url": f"data:{item.media_type};base64,"
+                    f"{base64.b64encode(item.pixels).decode('ascii')}", "detail": "high"}} for item in images]]
+            stream = await client.chat.completions.create(model=settings.model_api_name, max_tokens=_output_max_tokens(settings),
+                stream=True, messages=[{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": content}])
+            async with stream:
+                await report("connected", "上游已建立响应流，等待模型分析或返回结果…", 30)
+                async for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    reasoning_piece = next(
+                        (value for key in REASONING_KEYS if isinstance((value := getattr(choice.delta, key, None)), str) and value),
+                        "",
+                    )
+                    if reasoning_piece:
+                        record_material_live_chunk("thinking", reasoning_piece)
+                        await report("analyzing", "已收到模型分析增量，正在识别页面和布局…", 45)
+                        await flush_material_live_stream()
+                    if choice.finish_reason == "length":
+                        raise MaterialRecognitionError("图片识别结果超出模型输出预算，请减少截图内容后重试。")
+                    if choice.finish_reason == "content_filter":
+                        raise MaterialRecognitionError("识图模型拒绝了本次请求，请核对材料或更换识图模型。")
+                    if choice.delta.content:
+                        collect(choice.delta.content)
+                        record_material_live_chunk("output", choice.delta.content)
+                        await report("receiving", "已收到模型识别结果，正在接收完整内容…", 70)
+                        await flush_material_live_stream()
     logger.info("截图模型响应完成：session=%s provider=%s chars=%d elapsed=%.1fs",
                 session_id, settings.model_provider, size, monotonic() - started)
     return "".join(parts)
@@ -279,7 +315,8 @@ def _failure(error: Exception) -> tuple[bool, str]:
         if error.retryable:
             return True, "图片识别服务暂时不可用，请稍后重试。"
         return False, "图片识别服务返回异常，请检查模型服务配置。"
-    if isinstance(error, (TimeoutError, httpx.TransportError, openai.APIConnectionError)):
+    if isinstance(error, (TimeoutError, httpx.TransportError, httpx2.TransportError,
+                          openai.APIConnectionError, anthropic.APIConnectionError)):
         return True, "图片识别服务响应超时或连接中断，请稍后重试；若持续出现，请检查材料模型服务。"
     status = getattr(error, "status_code", None)
     if status in _RETRYABLE_STATUS:

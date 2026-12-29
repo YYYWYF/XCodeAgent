@@ -10,11 +10,11 @@ class ModelStreamTimingTests(unittest.TestCase):
     """覆盖 SDK 实际分块结构及零、空和非法证据。"""
 
     def test_known_delta_shapes(self):
-        """文本、模型思考块、OpenAI reasoning summary 和工具参数均有效。"""
+        """文本、Anthropic thinking、OpenAI reasoning summary 和工具参数均有效。"""
         contents = [" ", [{"type": "text", "text": "a"}],
                     [{"type": "thinking", "thinking": "思考", "index": 0}],
                     [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "a"}]}],
-                    [{"type": "tool_call_chunk", "args": "{", "index": 1}]]
+                    [{"type": "input_json_delta", "partial_json": "{", "index": 1}]]
         for content in contents:
             with self.subTest(content=content):
                 self.assertTrue(has_effective_model_delta("", ChatGenerationChunk(message=AIMessageChunk(content=content))))
@@ -31,7 +31,7 @@ class ModelStreamTimingTests(unittest.TestCase):
         for content in ("", [], [{}], [{"type": "text", "text": ""}],
                         [{"type": "thinking", "signature": "signed"}],
                         [{"type": "reasoning", "summary": [{"type": "summary_text", "text": ""}]}],
-                        [{"type": "tool_call_chunk", "id": "id", "args": ""}],
+                        [{"type": "tool_use", "id": "id", "input": {}}],
                         [{"type": "unknown", "text": "opaque"}]):
             self.assertFalse(has_effective_model_delta(content))
         chunk = ChatGenerationChunk(message=AIMessageChunk(

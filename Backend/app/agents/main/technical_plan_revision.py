@@ -116,7 +116,7 @@ def plan_technical_plan_changeset(
 
     settings = Settings.from_env()
     model_kwargs = thinking_disabled_kwargs()
-    if settings.model_transport == "direct":
+    if settings.model_transport == "direct" and settings.model_provider == "openai":
         # 直连函数调用沿用当前关闭思考的服务参数。
         model_kwargs["thinking"] = {"type": "disabled"}
     model = create_chat_model(settings, extra_model_kwargs=model_kwargs)
@@ -152,7 +152,7 @@ def repair_technical_plan_changeset(
     )
     settings = Settings.from_env()
     model_kwargs = thinking_disabled_kwargs()
-    if settings.model_transport == "direct":
+    if settings.model_transport == "direct" and settings.model_provider == "openai":
         model_kwargs["thinking"] = {"type": "disabled"}
     model = create_chat_model(settings, extra_model_kwargs=model_kwargs)
     instruction = (

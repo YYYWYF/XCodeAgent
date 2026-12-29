@@ -38,7 +38,9 @@ def _content(value):
                 return True
             if _content(block.get("summary")):
                 return True
-        if kind in {"tool_call_chunk", "function_call"} and _tool(block):
+        if kind in {"tool_call_chunk", "function_call", "tool_use"} and _tool(block):
+            return True
+        if kind == "input_json_delta" and _text(block.get("partial_json")):
             return True
     return False
 

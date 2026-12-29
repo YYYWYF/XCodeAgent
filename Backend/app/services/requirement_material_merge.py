@@ -10,7 +10,9 @@ from time import monotonic
 from typing import Annotated, Any, Awaitable, Callable, Literal
 from uuid import uuid4
 
+import anthropic
 import httpx
+import httpx2
 import openai
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -126,36 +128,72 @@ async def _stream_merge_text(settings: Settings, content: str, session_id: str) 
             raise RequirementMaterialMergeError("整理后的需求过长，请减少材料后重试。")
         parts.append(text)
 
-    timeout = openai.Timeout(settings.material_model_timeout_seconds, connect=8.0)
-    async with openai.DefaultAsyncHttpxClient(
-        timeout=timeout, trust_env=settings.model_trust_env, follow_redirects=False,
-    ) as http:
-        client = openai.AsyncOpenAI(
-            base_url=settings.model_base_url, api_key=settings.model_api_key,
-            max_retries=0, default_headers=headers, http_client=http, timeout=timeout,
-        )
-        stream = await client.chat.completions.create(
-            model=settings.model_api_name, max_tokens=_output_max_tokens(settings), stream=True,
-            messages=[{"role": "system", "content": _PROMPT}, {"role": "user", "content": content}],
-        )
-        async with stream:
-            async for chunk in stream:
-                if not chunk.choices:
-                    continue
-                choice = chunk.choices[0]
-                reasoning_piece = next(
-                    (value for key in REASONING_KEYS if isinstance((value := getattr(choice.delta, key, None)), str) and value),
-                    "",
-                )
-                if reasoning_piece:
-                    await emit_material_live_chunk("thinking", reasoning_piece)
-                if choice.finish_reason == "length":
+    if settings.model_provider == "anthropic":
+        timeout = anthropic.Timeout(settings.material_model_timeout_seconds, connect=8.0)
+        options = {}
+        if not settings.model_trust_env:
+            options["transport"] = httpx2.AsyncHTTPTransport(trust_env=False)
+        async with anthropic.DefaultAsyncHttpxClient(
+            timeout=timeout, trust_env=settings.model_trust_env, follow_redirects=False, **options,
+        ) as http:
+            client = anthropic.AsyncAnthropic(
+                base_url=settings.model_base_url, api_key=settings.model_api_key, max_retries=0,
+                default_headers={"anthropic-version": settings.anthropic_api_version, **headers},
+                http_client=http, timeout=timeout,
+            )
+            async with client.messages.stream(
+                model=settings.model_api_name, max_tokens=_output_max_tokens(settings), system=_PROMPT,
+                messages=[{"role": "user", "content": content}],
+            ) as stream:
+                if hasattr(stream, "__aiter__"):
+                    async for event in stream:
+                        if event.type != "content_block_delta":
+                            continue
+                        if event.delta.type == "thinking_delta" and event.delta.thinking:
+                            await emit_material_live_chunk("thinking", event.delta.thinking)
+                        elif event.delta.type == "text_delta" and event.delta.text:
+                            collect(event.delta.text)
+                            await emit_material_live_chunk("output", event.delta.text)
+                else:
+                    async for text in stream.text_stream:
+                        collect(text)
+                        await emit_material_live_chunk("output", text)
+                message = await stream.get_final_message()
+                if message.stop_reason == "max_tokens":
                     raise RequirementMaterialMergeError("整理后的需求超出模型输出预算，请减少材料后重试。")
-                if choice.finish_reason == "content_filter":
+                if message.stop_reason == "refusal":
                     raise RequirementMaterialMergeError("材料模型拒绝了本次整理，请核对材料或更换材料模型。")
-                if choice.delta.content:
-                    collect(choice.delta.content)
-                    await emit_material_live_chunk("output", choice.delta.content)
+    else:
+        timeout = openai.Timeout(settings.material_model_timeout_seconds, connect=8.0)
+        async with openai.DefaultAsyncHttpxClient(
+            timeout=timeout, trust_env=settings.model_trust_env, follow_redirects=False,
+        ) as http:
+            client = openai.AsyncOpenAI(
+                base_url=settings.model_base_url, api_key=settings.model_api_key,
+                max_retries=0, default_headers=headers, http_client=http, timeout=timeout,
+            )
+            stream = await client.chat.completions.create(
+                model=settings.model_api_name, max_tokens=_output_max_tokens(settings), stream=True,
+                messages=[{"role": "system", "content": _PROMPT}, {"role": "user", "content": content}],
+            )
+            async with stream:
+                async for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    reasoning_piece = next(
+                        (value for key in REASONING_KEYS if isinstance((value := getattr(choice.delta, key, None)), str) and value),
+                        "",
+                    )
+                    if reasoning_piece:
+                        await emit_material_live_chunk("thinking", reasoning_piece)
+                    if choice.finish_reason == "length":
+                        raise RequirementMaterialMergeError("整理后的需求超出模型输出预算，请减少材料后重试。")
+                    if choice.finish_reason == "content_filter":
+                        raise RequirementMaterialMergeError("材料模型拒绝了本次整理，请核对材料或更换材料模型。")
+                    if choice.delta.content:
+                        collect(choice.delta.content)
+                        await emit_material_live_chunk("output", choice.delta.content)
     logger.info("需求描述整理响应完成：provider=%s chars=%d", settings.model_provider, size)
     return "".join(parts)
 
@@ -181,7 +219,8 @@ def _merge_failure(error: Exception) -> tuple[bool, str]:
         if error.retryable:
             return True, "需求整理服务暂时不可用，请稍后重试。"
         return False, "需求整理服务返回异常，请检查模型服务配置。"
-    if isinstance(error, (httpx.TransportError, openai.APIConnectionError)):
+    if isinstance(error, (httpx.TransportError, httpx2.TransportError,
+                          openai.APIConnectionError, anthropic.APIConnectionError)):
         return True, "需求整理服务响应超时或连接中断，请重试。"
     status = getattr(error, "status_code", None)
     if status in {401, 403}:

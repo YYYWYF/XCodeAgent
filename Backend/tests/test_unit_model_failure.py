@@ -9,6 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import anthropic
 import httpx
 import openai
 
@@ -47,6 +48,7 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
             (openai.APIConnectionError(request=request), MODEL_CONNECTION_FAILED, None),
             (openai.APIStatusError("secret-token", response=failed_response, body={"code": "rate_limit"}), MODEL_HTTP_ERROR, 429),
             (openai.APIResponseValidationError(valid_response, body={"secret": "secret-token"}), MODEL_RESPONSE_INVALID, 200),
+            (anthropic.APITimeoutError(request=request), MODEL_REQUEST_TIMEOUT, None),
             (httpx.ConnectTimeout("late"), MODEL_REQUEST_TIMEOUT, None),
             (missing_response, MODEL_CONNECTION_FAILED, None),
             (RuntimeError("secret-token"), MODEL_CALL_FAILED, None),
@@ -70,9 +72,37 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(classify_unit_model_failure(spoofed, stage="model_invoke").http_status)
 
     def test_http_200_sdk_stream_errors_are_call_failures(self) -> None:
-        """用项目安装的 OpenAI SDK 验证 HTTP 200 流内错误形状。"""
+        """用项目安装的 OpenAI 与 Anthropic SDK 验证 HTTP 200 流内错误形状。"""
 
-        request = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
+        request = httpx.Request("POST", "https://example.invalid/v1/messages")
+        anthropic_client = anthropic.Anthropic(api_key="test-token")
+        anthropic_response = httpx.Response(
+            200,
+            request=request,
+            content=(
+                b'event: error\ndata: '
+                b'{"type":"error","error":{"type":"api_error",'
+                b'"message":"private-stream-body"}}\n\n'
+            ),
+        )
+        anthropic_stream = anthropic.Stream(
+            cast_to=dict, response=anthropic_response, client=anthropic_client,
+        )
+        try:
+            with self.assertRaises(anthropic.APIStatusError) as anthropic_error:
+                next(anthropic_stream)
+        finally:
+            anthropic_client.close()
+
+        anthropic_fact = classify_unit_model_failure(
+            anthropic_error.exception, stage="model_invoke",
+        )
+        self.assertEqual(anthropic_fact.code, MODEL_CALL_FAILED)
+        self.assertEqual(anthropic_fact.http_status, 200)
+        self.assertEqual(anthropic_fact.provider_error_code, "api_error")
+        self.assertNotIn("HTTP 200", anthropic_fact.message)
+        self.assertNotIn("private-stream-body", anthropic_fact.message)
+
         openai_client = openai.OpenAI(api_key="test-token")
         openai_response = httpx.Response(
             200,
@@ -162,23 +192,24 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.Event().wait()
 
     async def test_sdk_boundary_reaches_ag_ui_and_durable_with_one_code(self) -> None:
-        """实际 OpenAI HTTP 200 流内错误穿过 Issue、AG-UI 与持久化保持同一事实。"""
+        """实际 Anthropic HTTP 200 流内错误穿过 Issue、AG-UI 与持久化保持同一事实。"""
 
-        request = httpx.Request("POST", "https://example.invalid/v1/chat/completions")
-        sdk_client = openai.OpenAI(api_key="test-token")
+        request = httpx.Request("POST", "https://example.invalid/v1/messages")
+        sdk_client = anthropic.Anthropic(api_key="test-token")
         sdk_response = httpx.Response(
             200,
             request=request,
             content=(
-                b'data: {"error":{"code":"stream_error",'
+                b'event: error\ndata: '
+                b'{"type":"error","error":{"type":"api_error",'
                 b'"message":"private-provider-body"}}\n\n'
             ),
         )
-        sdk_stream = openai.Stream(
+        sdk_stream = anthropic.Stream(
             cast_to=dict, response=sdk_response, client=sdk_client,
         )
         try:
-            with self.assertRaises(openai.APIError) as raised:
+            with self.assertRaises(anthropic.APIStatusError) as raised:
                 next(sdk_stream)
         finally:
             sdk_client.close()
@@ -199,9 +230,8 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(planning_error.code, MODEL_CALL_FAILED)
         self.assertEqual(evidence.code, MODEL_CALL_FAILED)
         self.assertEqual(evidence.stage, "model_invoke")
-        # OpenAI 的流内 APIError 不携带 HTTP 响应，不能把建流状态码当成异常状态码。
-        self.assertIsNone(evidence.http_status)
-        self.assertEqual(evidence.provider_error_code, "stream_error")
+        self.assertEqual(evidence.http_status, 200)
+        self.assertEqual(evidence.provider_error_code, "api_error")
         self.assertEqual(evidence.diagnostic_message, "模型调用失败，未能确定具体原因。")
 
         class FailingGraph:
@@ -234,7 +264,7 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('"type":"STATE_SNAPSHOT"', public_frames)
             self.assertIn('"name":"workflow-run"', public_frames)
             self.assertIn(MODEL_CALL_FAILED, public_frames)
-            self.assertNotIn('"httpStatus":200', public_frames)
+            self.assertIn('"httpStatus":200', public_frames)
             self.assertIn('"stage":"model_invoke"', public_frames)
             self.assertNotIn("HTTP 200", public_frames)
             self.assertNotIn("private-provider-body", public_frames)
@@ -252,7 +282,7 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(snapshot["snapshot"]["workflow"]["summary"]["errorCode"], MODEL_CALL_FAILED)
             self.assertEqual(custom_diagnostic, snapshot_diagnostic)
             self.assertEqual(custom_diagnostic["stage"], "model_invoke")
-            self.assertIsNone(custom_diagnostic.get("httpStatus"))
+            self.assertEqual(custom_diagnostic["httpStatus"], 200)
             self.assertEqual(custom_diagnostic["message"], "模型调用失败，未能确定具体原因。")
             self.assertEqual(run_error["code"], MODEL_CALL_FAILED)
             self.assertEqual(run_error["message"], "模型调用失败，未能确定具体原因。")
@@ -265,8 +295,8 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
             ))
             self.assertEqual(projected["code"], MODEL_CALL_FAILED)
             self.assertEqual(projected["stage"], "model_invoke")
-            self.assertIsNone(projected["httpStatus"])
-            for field in ("code", "stage", "providerErrorCode", "message"):
+            self.assertEqual(projected["httpStatus"], 200)
+            for field in ("code", "stage", "httpStatus", "providerErrorCode", "message"):
                 self.assertEqual(projected[field], custom_diagnostic[field], field)
             self.assertNotIn("private-provider-body", json.dumps(projected))
 

@@ -3,6 +3,7 @@
 from typing import Any
 from uuid import uuid4
 
+from langchain_anthropic import ChatAnthropic
 from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import ensure_config
 from langchain_openai import ChatOpenAI
@@ -82,5 +83,11 @@ class _OpenCodeGoHeaders:
 
 class OpenCodeGoChatOpenAI(_OpenCodeGoHeaders, ChatOpenAI):
     """支持 OpenCode Go 会话请求头的 OpenAI 兼容模型。"""
+
+    _standalone_session_id: str = PrivateAttr(default_factory=lambda: str(uuid4()))
+
+
+class OpenCodeGoChatAnthropic(_OpenCodeGoHeaders, ChatAnthropic):
+    """支持 OpenCode Go 会话请求头的 Anthropic 协议模型。"""
 
     _standalone_session_id: str = PrivateAttr(default_factory=lambda: str(uuid4()))

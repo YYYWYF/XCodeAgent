@@ -65,9 +65,7 @@ class RunCancellationMiddleware(AgentMiddleware):
 
 
 def create_deep_agent(*args, **kwargs):
-    """要求显式传入项目模型，避免框架选择内置默认模型。"""
+    """沿用官方 Agent 工厂，只增加产品统一的运行控制中间件。"""
     model = kwargs.get("model", args[0] if args else None)
-    if model is None or isinstance(model, str):
-        raise ValueError("请传入项目模型工厂创建的模型实例。")
     kwargs["middleware"] = [RunCancellationMiddleware(model), *kwargs.get("middleware", [])]
     return _create_deep_agent(*args, **kwargs)

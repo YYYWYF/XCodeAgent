@@ -7,7 +7,9 @@ import unittest
 from io import BytesIO
 from unittest.mock import Mock, patch
 
+import anthropic
 import httpx
+import httpx2
 import openai
 from PIL import Image
 from langchain_core.callbacks import BaseCallbackHandler
@@ -120,14 +122,82 @@ class ModelStreamAdapterTests(unittest.TestCase):
                     self.assertEqual(probe.effective, int(streaming and real_delta))
 
     def test_sdk_real_converters_and_final_aggregate(self):
-        """OpenAI 工具增量有效，完整结果补帧无效。"""
+        """锁定版本 SDK 的 thinking/tool 增量有效，签名和完整结果补帧无效。"""
+        from langchain_anthropic import ChatAnthropic
+        from anthropic.types import RawContentBlockDeltaEvent
         delta = _convert_delta_to_message_chunk({"tool_calls": [{"index": 0, "id": "id",
                     "function": {"name": "lookup", "arguments": ""}}]}, AIMessageChunk)
         self.assertTrue(has_effective_model_delta("", ChatGenerationChunk(message=delta)))
+        anthropic = ChatAnthropic(model="claude-test", api_key="fixture")
+        for data, expected in (({"type": "thinking_delta", "thinking": "thought"}, True),
+                               ({"type": "signature_delta", "signature": "signed"}, False),
+                               ({"type": "input_json_delta", "partial_json": "{"}, True)):
+            message, _ = anthropic._make_message_chunk_from_anthropic_event(
+                RawContentBlockDeltaEvent(type="content_block_delta", index=0, delta=data),
+                coerce_content_to_string=False)
+            self.assertEqual(has_effective_model_delta(message.content, ChatGenerationChunk(message=message)), expected)
         model = ChatOpenAI(api_key="fixture", model="test")
         final = model._get_generation_chunk_from_completion({"model": "test", "choices": [
             {"message": {"role": "assistant", "content": "whole"}, "finish_reason": "stop"}]})
         self.assertFalse(has_effective_model_delta(final.text, final))
+
+    def test_anthropic_sync_async_stream_and_nonstream(self):
+        """真实 Anthropic thinking/tool 事件通过官方入口，完整消息无流式观测。"""
+        from langchain_anthropic import ChatAnthropic
+        from anthropic.types import Message, RawContentBlockDeltaEvent, RawMessageDeltaEvent
+        events = [RawContentBlockDeltaEvent(type="content_block_delta", index=0, delta=delta) for delta in (
+            {"type": "signature_delta", "signature": "signed"},
+            {"type": "thinking_delta", "thinking": "thought"},
+            {"type": "input_json_delta", "partial_json": "{"},
+        )]
+        # SDK 校验流式终态，fixture 需要提供真实 message_delta 停止信号。
+        events.append(RawMessageDeltaEvent(type="message_delta",
+                                          delta={"stop_reason": "end_turn", "stop_sequence": None},
+                                          usage={"output_tokens": 1}))
+        complete = Message(id="m", type="message", role="assistant", model="claude-test",
+                           content=[{"type": "text", "text": "ok"}], stop_reason="end_turn",
+                           usage={"input_tokens": 2, "output_tokens": 1})
+        for streaming in (True, False):
+            for asynchronous in (True, False):
+                probe = DeltaProbe()
+                model = ChatAnthropic(model="claude-test", api_key="fixture", callbacks=[probe],
+                                      thinking={"type": "enabled", "budget_tokens": 1024})
+
+                async def async_events():
+                    """提供真实 SDK 事件的异步迭代器。"""
+                    for event in events:
+                        yield event
+
+                # 当前 SDK 的创建接口返回原始响应，LangChain 再调用 parse 读取正文。
+                raw_response = Mock()
+                raw_response.parse.return_value = iter(events) if streaming else complete
+
+                async def create(*args, **kwargs):
+                    """模拟异步 SDK 原始响应，其 parse 方法也是异步的。"""
+                    async_raw_response = Mock()
+
+                    async def parse():
+                        """按模式解析为异步事件流或完整消息。"""
+                        return async_events() if streaming else complete
+
+                    async_raw_response.parse = parse
+                    return async_raw_response
+
+                with tracing_context(enabled=False), patch.object(ChatAnthropic, "_create", return_value=raw_response), patch.object(
+                    ChatAnthropic, "_acreate", side_effect=create,
+                ):
+                    if streaming and asynchronous:
+                        async def consume():
+                            """经真实 LangChain astream 交付结构化增量。"""
+                            return [chunk async for chunk in model.astream("test")]
+                        asyncio.run(consume())
+                    elif streaming:
+                        list(model.stream("test"))
+                    elif asynchronous:
+                        asyncio.run(model.ainvoke("test"))
+                    else:
+                        model.invoke("test")
+                self.assertEqual(probe.effective, 2 if streaming else 0)
 
 
 class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
@@ -135,23 +205,46 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
 
     evidence = json.loads(recognition_payload())
 
-    def _model_stream(self):
-        """模拟 OpenAI 的推理与正文增量，不替换 SDK 解析器。"""
+    def _model_stream(self, http):
+        """模拟两种协议的分片文本响应，不替换 SDK 解析器。"""
         text = json.dumps(self.evidence, ensure_ascii=False)
         midpoint = len(text) // 2
         parts = (text[:midpoint], text[midpoint:])
-        deltas = [{"reasoning_content": "分析截图中的页面与布局"}, *({"content": part} for part in parts)]
-        chunks = [{"id": "chat-test", "object": "chat.completion.chunk", "created": 0, "model": "test-model",
-                   "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas]
-        sse = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
-        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+        if http is httpx2:
+            events = [
+                {"type": "message_start", "message": {"id": "msg-test", "type": "message", "role": "assistant",
+                 "model": "test-model", "content": [], "stop_reason": None, "stop_sequence": None,
+                 "usage": {"input_tokens": 1, "output_tokens": 0}}},
+                {"type": "content_block_start", "index": 0,
+                 "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+                {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "thinking_delta", "thinking": "分析截图中的页面与布局"}},
+                {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "signature_delta", "signature": "fixture-signature"}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+                *({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": part}}
+                  for part in parts),
+                {"type": "content_block_stop", "index": 1},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                 "usage": {"output_tokens": 1}},
+                {"type": "message_stop"},
+            ]
+            sse = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+        else:
+            chunks = [{"id": "chat-test", "object": "chat.completion.chunk", "created": 0, "model": "test-model",
+                       "choices": [{"index": 0, "delta": {"content": part}, "finish_reason": None}]}
+                      for part in parts]
+            sse = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+        return http.Response(200, text=sse, headers={"content-type": "text/event-stream"})
 
-    async def _recognize(self, **settings_overrides):
+    async def _recognize(self, provider, **settings_overrides):
         """提交合成图片，允许覆盖独立预算，并保留真实 AG-UI 事件。"""
         with Image.new("RGB", (1600, 96), "navy") as image, BytesIO() as buffer:
             image.save(buffer, format="PNG")
             encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-        settings = Settings(model_base_url="https://model.invalid/v1",
+        suffix = "" if provider == "anthropic" else "/v1"
+        settings = Settings(model_provider=provider, model_base_url="https://model.invalid" + suffix,
                             model_api_key="test-key", model_name="test-model",
                             model_custom_headers={"x-test-gateway": "fixture"}, model_trust_env=False,
                             **settings_overrides)
@@ -162,74 +255,82 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
             return [json.loads(frame.removeprefix("data: "))
                     async for frame in build_requirement_material_stream(payload=payload, settings=settings)]
 
-    async def test_material_recognition_streams_with_openai_sdk(self):
-        """通过 OpenAI SDK 请求兼容入口，保留模型头并返回结构化结果。"""
-        requests = []
+    async def test_material_recognition_streams_with_both_sdks(self):
+        """两个协议都使用自己的 HTTP 栈，保留模型头并返回结构化结果。"""
+        for provider, http, path in (("anthropic", httpx2, "/v1/messages"),
+                                     ("openai", httpx, "/v1/chat/completions")):
+            requests = []
 
-        async def respond(_transport, request):
-            """在实际 SDK 发出请求时返回本地流式响应。"""
-            requests.append(request)
-            return self._model_stream()
+            async def respond(_transport, request):
+                """在实际 SDK 发出请求时返回本地流式响应。"""
+                requests.append(request)
+                return self._model_stream(http)
 
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", respond):
-            events = await self._recognize()
-            self.assertEqual(events[0]["type"], "RUN_STARTED")
-            self.assertEqual(events[-1]["type"], "RUN_FINISHED")
-            result = events[-1]["result"]["requirementMaterial"]
-            actual = result.get("evidence")
-            self.assertEqual(actual["pageName"], self.evidence["pageName"], result)
-            self.assertEqual(actual["observations"], self.evidence["observations"], result)
-            self.assertEqual(actual["recognition"]["pages"], self.evidence["recognition"]["pages"], result)
-            self.assertEqual(result["status"], "completed")
-            self.assertEqual(len(requests), 1)
-            request = requests[0]
-            self.assertEqual(request.url.path, "/v1/chat/completions")
-            self.assertEqual(request.headers["x-test-gateway"], "fixture")
-            self.assertTrue(json.loads(request.content)["stream"])
-            progress = [event["value"]["progress"] for event in events
-                        if event["type"] == "CUSTOM" and event.get("value", {}).get("progress")]
-            expected = ["recognizing", "preparing", "waiting", "connected", "analyzing", "receiving", "validating"]
-            self.assertEqual([item["stage"] for item in progress], expected)
-            messages = {item["stage"]: item["message"] for item in progress}
-            self.assertIn("已收到模型识别结果", messages["receiving"])
-            self.assertIn("已收到模型分析增量", messages["analyzing"])
+            with self.subTest(provider=provider), patch.object(http.AsyncHTTPTransport, "handle_async_request", respond):
+                events = await self._recognize(provider)
+                self.assertEqual(events[0]["type"], "RUN_STARTED")
+                self.assertEqual(events[-1]["type"], "RUN_FINISHED")
+                result = events[-1]["result"]["requirementMaterial"]
+                actual = result.get("evidence")
+                self.assertEqual(actual["pageName"], self.evidence["pageName"], result)
+                self.assertEqual(actual["observations"], self.evidence["observations"], result)
+                self.assertEqual(actual["recognition"]["pages"], self.evidence["recognition"]["pages"], result)
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(len(requests), 1)
+                request = requests[0]
+                self.assertEqual(request.url.path, path)
+                self.assertEqual(request.headers["x-test-gateway"], "fixture")
+                self.assertTrue(json.loads(request.content)["stream"])
+                progress = [event["value"]["progress"] for event in events
+                            if event["type"] == "CUSTOM" and event.get("value", {}).get("progress")]
+                expected = ["recognizing", "preparing", "waiting", "connected"]
+                if provider == "anthropic":
+                    expected.append("analyzing")
+                expected.extend(["receiving", "validating"])
+                self.assertEqual([item["stage"] for item in progress], expected)
+                messages = {item["stage"]: item["message"] for item in progress}
+                self.assertIn("已收到模型识别结果", messages["receiving"])
+                if provider == "anthropic":
+                    self.assertIn("已收到模型分析增量", messages["analyzing"])
 
     async def test_material_recognition_uses_configured_sdk_read_timeout(self):
-        """OpenAI SDK 使用材料模型独立读取超时，不再写死八十秒。"""
-        async def respond(_transport, _request):
-            """返回本地成功流，只观察客户端实际收到的超时配置。"""
-            return self._model_stream()
+        """两种 SDK 都使用材料模型独立读取超时，不再写死八十秒。"""
+        for provider, sdk, http in (("anthropic", anthropic, httpx2), ("openai", openai, httpx)):
+            async def respond(_transport, _request):
+                """返回本地成功流，只观察客户端实际收到的超时配置。"""
+                return self._model_stream(http)
 
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", respond), \
-             patch.object(openai, "Timeout", wraps=openai.Timeout) as timeout:
-            events = await self._recognize(
-                material_model_timeout_seconds=12.5, material_model_total_timeout_seconds=34.5,
-            )
-        self.assertEqual(events[-1]["result"]["requirementMaterial"]["status"], "completed")
-        timeout.assert_called_once_with(12.5, connect=10.0)
+            with self.subTest(provider=provider), \
+                 patch.object(http.AsyncHTTPTransport, "handle_async_request", respond), \
+                 patch.object(sdk, "Timeout", wraps=sdk.Timeout) as timeout:
+                events = await self._recognize(
+                    provider, material_model_timeout_seconds=12.5, material_model_total_timeout_seconds=34.5,
+                )
+            self.assertEqual(events[-1]["result"]["requirementMaterial"]["status"], "completed")
+            timeout.assert_called_once_with(12.5, connect=10.0)
 
-    async def test_openai_stream_read_timeout_retries_with_smaller_image(self):
+    async def test_anthropic_stream_read_timeout_retries_with_smaller_image(self):
         """流开始后发生读取超时，缩图后只补发一次。"""
         widths = []
 
-        class InterruptedStream(httpx.AsyncByteStream):
+        class InterruptedStream(httpx2.AsyncByteStream):
             async def __aiter__(self):
                 """模拟响应体开始后连接超时。"""
                 yield b": heartbeat\n\n"
-                raise httpx.ReadTimeout("private mock upstream detail")
+                raise httpx2.ReadTimeout("private mock upstream detail")
 
         async def respond(_transport, request):
             """记录两次请求中的图像宽度，缩图后返回有效摘要。"""
-            image_data = json.loads(request.content)["messages"][1]["content"][1]["image_url"]["url"].split(",", 1)[1]
+            image_data = json.loads(request.content)["messages"][0]["content"][1]["source"]["data"]
             with Image.open(BytesIO(base64.b64decode(image_data))) as image:
                 self.assertEqual(image.format, "JPEG")
                 widths.append(image.width)
             if len(widths) == 1:
-                return httpx.Response(200, stream=InterruptedStream(), headers={"content-type": "text/event-stream"})
-            return self._model_stream()
+                return httpx2.Response(200, stream=InterruptedStream(), headers={"content-type": "text/event-stream"})
+            return self._model_stream(httpx2)
 
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", respond):
-            events = await self._recognize()
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            events = await self._recognize("anthropic")
         actual = events[-1]["result"]["requirementMaterial"].get("evidence")
         self.assertEqual(actual["observations"], self.evidence["observations"])
         self.assertEqual(actual["recognition"]["pages"], self.evidence["recognition"]["pages"])
@@ -237,20 +338,20 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event["type"] == "CUSTOM" and event["value"].get("progress", {}).get("stage") == "retrying"
                             for event in events))
 
-    async def test_openai_does_not_forward_gateway_headers_on_redirect(self):
+    async def test_anthropic_does_not_forward_gateway_headers_on_redirect(self):
         """网关重定向时不再发请求，日志不保留上游地址、正文或凭据。"""
         urls = []
 
         async def respond(_transport, request):
             """返回重定向，记录实际访问的地址。"""
             urls.append(str(request.url))
-            return httpx.Response(307, headers={"location": "https://redirect.invalid/private"}, text="private body")
+            return httpx2.Response(307, headers={"location": "https://redirect.invalid/private"}, text="private body")
 
-        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", respond), self.assertLogs(
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond), self.assertLogs(
             "app.services.material_recognition", "WARNING",
         ) as logs:
-            events = await self._recognize()
-        self.assertEqual(urls, ["https://model.invalid/v1/chat/completions"])
+            events = await self._recognize("anthropic")
+        self.assertEqual(urls, ["https://model.invalid/v1/messages"])
         self.assertEqual(events[-1]["type"], "RUN_FINISHED")
         self.assertEqual(events[-1]["result"]["requirementMaterial"]["status"], "failed")
         self.assertIn("status=307", "\n".join(logs.output))

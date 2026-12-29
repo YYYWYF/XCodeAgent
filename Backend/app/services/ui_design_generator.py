@@ -111,9 +111,17 @@ def _is_multiline_import_continuation(line: str) -> bool:
 def _create_ui_design_model(settings: Settings):
     """创建 UI 设计稿专用模型实例，尽量压低推理模型的 thinking 预算。
 
-    UI 独立模型配置不完整时使用全局模型。通过 OpenAI 兼容网关向 DeepSeek/GLM
-    传递 `thinking.type=disabled`，避免同时传递 reasoning_effort 影响网关行为。
-    长任务截断兜底交给 `generate_page_react_code` 的断点续写逻辑
+    模型来源：`Settings.for_ui_design_model()`——配置了 UI_DESIGN_MODEL_*（如
+    DeepSeek-V4 Pro，其官方 API 真正支持 thinking 开关）时用独立配置，否则
+    回落全局模型。独立配置是缩短生成时间的主杠杆：GLM-5.2 等推理模型在长代码
+    任务上 thinking 压不掉（实测 curl 对照网关：只传 Anthropic 原生
+    `thinking.type=disabled` 或只传 Zhipu `reasoning_effort=none` 都能压掉短
+    任务的 thinking；但**两者同时传反而触发更多 thinking**，且长代码任务上两者
+    都压不掉），thinking 默写一遍代码再正文输出一遍，耗时翻倍。DeepSeek 官方
+    对 `thinking` 参数的支持是一等公民，disabled 后不再产生该开销。
+
+    只传 Anthropic 原生 `thinking.type=disabled`（协议标准，DeepSeek/GLM 网关
+    均识别）；长任务截断兜底交给 `generate_page_react_code` 的断点续写逻辑
     （`_is_likely_truncated` + `_build_continuation_prompt`）。
     """
 

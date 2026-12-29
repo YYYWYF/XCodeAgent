@@ -426,6 +426,69 @@ def test_telemetry_off_avoids_diagnostic_state_and_events(monkeypatch):
     assert model.callbacks is None and observe.telemetry._pipeline is None
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_anthropic_native_sdk_events_and_cache(journal, asynchronous):
+    """原生 SDK 的消息首尾用量合并一次，缓存读写纳入规范化输入。"""
+    import httpx2
+
+    from app.agents.direct_model_observation import ObservedChatAnthropic
+
+    def respond(request):
+        """发送真实 Messages SSE 形状，包含独立签名帧及工具参数。"""
+        assert json.loads(request.content)["stream"]
+        frames = [
+            {"type": "message_start", "message": {
+                "id": "msg-fixture", "type": "message", "role": "assistant", "model": "fixture",
+                "content": [], "stop_reason": None, "stop_sequence": None,
+                "usage": {"input_tokens": 7, "output_tokens": 1, "cache_read_input_tokens": 3,
+                          "cache_creation_input_tokens": 2},
+            }},
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "thinking_delta", "thinking": "private thought"}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "signature_delta", "signature": "private signature"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1,
+             "content_block": {"type": "tool_use", "id": "tool-anthropic", "name": "lookup", "input": {}}},
+            {"type": "content_block_delta", "index": 1,
+             "delta": {"type": "input_json_delta", "partial_json": "{}"}},
+            {"type": "content_block_stop", "index": 1},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+             "usage": {"output_tokens": 5}},
+            {"type": "message_stop"},
+        ]
+        body = "".join(f"event: {frame['type']}\n" + "data: " + json.dumps(frame) + "\n\n" for frame in frames)
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+    callbacks = _model_callbacks(Settings(model_provider="anthropic", model_output_log_enabled=False))
+    options = dict(model="fixture", api_key="fixture", base_url="https://fixture.invalid",
+                   callbacks=callbacks, streaming=True, max_tokens=128)
+
+    async def consume():
+        """异步 SDK 同时覆盖实际原生使用量转换。"""
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            instance = ObservedChatAnthropic(**options, http_async_client=client)
+            return await instance.ainvoke("fixture")
+
+    if asynchronous:
+        result = asyncio.run(consume())
+    else:
+        with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+            instance = ObservedChatAnthropic(**options, http_client=client)
+            result = instance.invoke("fixture")
+    assert result.tool_calls[0]["id"] == "tool-anthropic"
+    data, = journal()
+    row = data["model"]
+    assert row["stream_observation_source"] == "direct_anthropic"
+    assert row["stream_observation_status"] == "sdk_attempts_hidden"
+    assert row["raw_chunk_count"] == 10 and row["raw_effective_chunk_count"] == 3
+    assert row["raw_reasoning_chunk_count"] == row["raw_tool_arguments_chunk_count"] == 1
+    assert (row["input_tokens"], row["output_tokens"], row["total_tokens"]) == (12, 5, 17)
+    assert (row["uncached_input_tokens"], row["cached_input_tokens"], row["cached_write_input_tokens"]) == (7, 3, 2)
+
+
 def test_openai_structured_sdk_stream_supplements_without_inflating_raw(journal):
     """结构化响应仍走 SDK 原生解析，终态补全不增加原始帧数。"""
     from pydantic import BaseModel

@@ -186,15 +186,15 @@ class PrdGenerationTest(unittest.IsolatedAsyncioTestCase):
         from app.agents.main.merged_prd import generate_prd
         from app.agents.messages import extract_chunk_thinking_text
 
-        thinking_chunk = AIMessageChunk(content=[{"type": "thinking", "thinking": "先梳理业务参与者"}])
+        anthropic_chunk = AIMessageChunk(content=[{"type": "thinking", "thinking": "先梳理业务参与者"}])
         openai_chunk = AIMessageChunk(content="", additional_kwargs={"reasoning_content": "再规划页面操作"})
         text_chunk = AIMessageChunk(content=[{"type": "text", "text": "# 产品概述\n正文内容"}])
-        self.assertEqual(extract_chunk_thinking_text(thinking_chunk), "先梳理业务参与者")
+        self.assertEqual(extract_chunk_thinking_text(anthropic_chunk), "先梳理业务参与者")
         self.assertEqual(extract_chunk_thinking_text(openai_chunk), "再规划页面操作")
         self.assertEqual(extract_chunk_thinking_text(text_chunk), "")
 
         emitted: list[tuple[str, str, bool]] = []
-        self.stream.return_value = [thinking_chunk, openai_chunk, text_chunk]
+        self.stream.return_value = [anthropic_chunk, openai_chunk, text_chunk]
         with patch(
             "app.agents.main.merged_prd.emit_prd_output",
             side_effect=lambda kind="thinking", text="", *, done=False: emitted.append((kind, text, done)),

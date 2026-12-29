@@ -59,7 +59,10 @@ def _detail_counts(usage):
         raw_key = "reasoning_tokens" if field == "reasoning_tokens" else "cached_tokens"
         candidates = [usage.get(field)]
         if field == "cached_input_tokens":
-            candidates.extend((usage.get("prompt_cache_hit_tokens"), usage.get("cached_tokens")))
+            candidates.extend((usage.get("cache_read_input_tokens"), usage.get("prompt_cache_hit_tokens"),
+                               usage.get("cached_tokens")))
+        elif field == "cached_write_input_tokens":
+            candidates.append(usage.get("cache_creation_input_tokens"))
         elif field == "uncached_input_tokens":
             candidates.append(usage.get("prompt_cache_miss_tokens"))
         for section in raw_sections:
@@ -69,6 +72,8 @@ def _detail_counts(usage):
         details = usage.get(normalized)
         if isinstance(details, dict):
             tier_counts = [details.get(prefix + key) for prefix in ("priority_", "flex_")]
+            if field == "cached_write_input_tokens":
+                tier_counts = [details.get(tier) for tier in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")]
             tier_counts = [count for count in tier_counts if type(count) is int and count >= 0]
             candidates.extend((sum(tier_counts) if tier_counts else None, details.get(key)))
         value = next((count for count in candidates if type(count) is int and count >= 0), None)
@@ -91,6 +96,21 @@ def _terminal_details(response):
     reason = (info.get("finish_reason") or metadata.get("finish_reason")
               or info.get("stop_reason") or metadata.get("stop_reason"))
     return details, reason if isinstance(reason, str) and reason else None, message
+
+
+def _raw_usage(raw, provider):
+    """标准化供应商原始用量；Anthropic 原始 input 不含缓存读取和写入。"""
+    if provider != "anthropic":
+        return raw
+    source = dict(raw)
+    base = raw.get("input_tokens")
+    if type(base) is int:
+        source["input_tokens"] = base + sum(raw.get(key, 0) for key in (
+            "cache_read_input_tokens", "cache_creation_input_tokens",
+        ))
+        if type(raw.get("output_tokens")) is int:
+            source["total_tokens"] = source["input_tokens"] + raw["output_tokens"]
+    return source
 
 
 def _capture_context(current, ended_ns):
@@ -224,7 +244,7 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             pass
 
     def on_llm_new_token(self, token, *, chunk=None, run_id, **kwargs):
-        """对累计 Usage 尾帧取最新快照，避免重复累计。"""
+        """对累计 Usage 尾帧取最新快照，Anthropic 的分段用量沿用 SDK 聚合。"""
         try:
             observed_ns = monotonic_ns()
             with self.lock:
@@ -235,7 +255,7 @@ class BuildModelUsageCallback(BaseCallbackHandler):
                                              supplemental=current.raw is not None and current.raw.supplemental)
         except Exception:
             pass
-        if chunk is None:
+        if self.provider == "anthropic" or chunk is None:
             return
         try:
             message = getattr(chunk, "message", None)
@@ -284,7 +304,12 @@ class BuildModelUsageCallback(BaseCallbackHandler):
         span = current.span
         raw_usage = current.raw.raw_usage if current.raw is not None else {}
         try:
-            usage = _usage(response, self.provider, self.name, raw_usage or current.stream_usage)
+            snapshot = _raw_usage(raw_usage, self.provider)
+            if self.provider == "anthropic":
+                # 原生 SDK 的累计 usage 首尾可能只传其中一部分。
+                complete = all(key in snapshot for key in ("input_tokens", "output_tokens", "total_tokens"))
+                snapshot = snapshot if status == "completed" and complete else None
+            usage = _usage(response, self.provider, self.name, snapshot or current.stream_usage)
         except Exception:
             usage = _usage(None, self.provider, self.name)
         duration = (ended_ns - span.started) // 1_000_000
@@ -306,9 +331,11 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             if self.transport == "transmit" and raw_fields["streaming"]:
                 source = "transmit_sse"
             elif self.transport == "direct" and (raw.protocol_observed or raw.attempts and raw.protocol_supported):
-                source = "direct_openai"
+                source = "direct_anthropic" if self.provider == "anthropic" else "direct_openai"
             elif not raw.protocol_supported:
                 raw_fields["stream_observation_status"] = "raw_protocol_unavailable"
+            if self.provider == "anthropic" and raw.attempts == 1:
+                raw_fields["stream_observation_status"] = "sdk_attempts_hidden"
             _capture_context(current, ended_ns)
             usage.update(raw.request_fields)
         usage.update(raw_fields, model_transport=self.transport, stream_observation_source=source,
@@ -321,13 +348,19 @@ class BuildModelUsageCallback(BaseCallbackHandler):
             usage["frontend_context"] = current.frontend_context
         usage.update(current.stream_details or {})
         usage.update(_detail_counts(raw_usage))
+        if self.provider == "anthropic" and type(raw_usage.get("input_tokens")) is int:
+            usage["uncached_input_tokens"] = raw_usage["input_tokens"]
         read, written, miss = (usage[key] for key in (
             "cached_input_tokens", "cached_write_input_tokens", "uncached_input_tokens"
         ))
         total = usage["input_tokens"]
         if miss is None and read is not None and total is not None and 0 <= read <= total:
-            miss = total - read
-            usage["uncached_input_tokens"] = miss
+            if self.provider != "anthropic":
+                miss = total - read
+                usage["uncached_input_tokens"] = miss
+            elif written is not None and read + written <= total:
+                miss = total - read - written
+                usage["uncached_input_tokens"] = miss
         usage["cache_usage_status"] = (
             "complete" if all(value is not None for value in (total, read, written, miss))
             else "partial" if any(value is not None for value in (read, written, miss)) else "unavailable"

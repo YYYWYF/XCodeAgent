@@ -52,7 +52,7 @@ def _content_types(content):
         kind = block.get("type") if isinstance(block, dict) else None
         if kind in {"thinking", "thinking_delta", "reasoning", "summary_text"}:
             types.add("reasoning")
-        elif kind in {"tool_call_chunk", "function_call"}:
+        elif kind in {"tool_call_chunk", "function_call", "tool_use", "input_json_delta"}:
             types.add("tool_call")
         else:
             types.add("content")
@@ -125,6 +125,10 @@ class CallbackStreamObservation:
                 for item in getattr(message, "tool_call_chunks", ()))
             or any(isinstance(item, dict) and _text(item.get("arguments"))
                    for item in _functions(message.additional_kwargs))
+            or isinstance(message.content, list) and any(
+                isinstance(item, dict) and item.get("type") == "input_json_delta"
+                and _text(item.get("partial_json")) for item in message.content
+            )
         ):
             types.add("tool_arguments")
         _mark(self.times, self.counts, types, observed_ns)
@@ -232,6 +236,30 @@ class RawStreamObservation:
             # 诊断不得改变异常协议数据原本的处理结果。
             pass
 
+    def observe_anthropic(self, event):
+        """区分 native content block、输入和终态用量事件。"""
+        try:
+            kind = event.type
+            block = getattr(event, "content_block", None) if kind == "content_block_start" else getattr(event, "delta", None)
+            block_type = getattr(block, "type", None)
+            labels = set()
+            argument_bytes = 0
+            if block_type in ("text", "text_delta") and _text(getattr(block, "text", None)):
+                labels.add("content")
+            elif block_type in ("thinking", "thinking_delta") and _text(getattr(block, "thinking", None)):
+                labels.add("reasoning")
+            elif block_type in ("tool_use", "server_tool_use") and _text(getattr(block, "name", None)):
+                labels.add("tool_call")
+            elif block_type == "input_json_delta" and _text(getattr(block, "partial_json", None)):
+                argument_bytes = len(block.partial_json.encode("utf-8", errors="replace"))
+                labels.add("tool_call")
+            usage = getattr(event.message, "usage", None) if kind == "message_start" else getattr(event, "usage", None)
+            self._frame(labels, argument_bytes,
+                        usage=usage.model_dump(exclude_none=True) if usage is not None else None,
+                        reason=getattr(block, "stop_reason", None))
+        except Exception:
+            pass
+
     def _frame(self, kinds, argument_bytes, *, usage, reason):
         """累计单次可见尝试；仅保留用量中的白名单数值和结束原因。"""
         now = monotonic_ns()
@@ -251,14 +279,16 @@ class RawStreamObservation:
                 _mark(self.times, self.counts, kinds, now)
             if isinstance(usage, dict):
                 for key in ("input_tokens", "output_tokens", "total_tokens", "prompt_tokens", "completion_tokens",
-                            "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+                            "cache_read_input_tokens", "cache_creation_input_tokens", "prompt_cache_hit_tokens",
+                            "prompt_cache_miss_tokens"):
                     if type(usage.get(key)) is int:
                         self.raw_usage[key] = usage[key]
                 for key, field in (("prompt_tokens_details", "cached_tokens"),
                                    ("completion_tokens_details", "reasoning_tokens")):
                     if isinstance(usage.get(key), dict) and type(usage[key].get(field)) is int:
                         self.raw_usage[field] = usage[key][field]
-            if reason in ("stop", "length", "tool_calls", "function_call", "content_filter"):
+            if reason in ("stop", "length", "tool_calls", "function_call", "content_filter",
+                          "end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal"):
                 self.reason = reason
 
     def fields(self, started_ns):

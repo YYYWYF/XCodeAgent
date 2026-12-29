@@ -64,7 +64,9 @@ for package_name in (
     "code_review_graph",
     "tree_sitter",
     "tree_sitter_language_pack",
-    # 材料识别的图片处理需要随包携带动态库。
+    # 材料识别直接调用原生 SDK，图片处理需要随包携带动态库。
+    "anthropic",
+    "httpx2",
     "PIL",
 ):
     datas += collect_data_files(package_name)
@@ -86,6 +88,8 @@ for distribution_name in (
     "code-review-graph",
     "tree-sitter",
     "tree-sitter-language-pack",
+    "anthropic",
+    "httpx2",
     "Pillow",
 ):
     datas += copy_metadata(distribution_name)
@@ -106,6 +110,8 @@ for package_name in (
     "code_review_graph",
     "tree_sitter",
     "tree_sitter_language_pack",
+    "anthropic",
+    "httpx2",
     "PIL",
 ):
     if grammar_profile == "builtin" and package_name == "tree_sitter_language_pack":

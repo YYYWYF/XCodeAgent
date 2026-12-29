@@ -187,8 +187,7 @@ class FrontendDesignMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(data["pages"]), {"tasks"})
         self.assertIn("任务目录", data["sharingContext"]["tasks"]["relatedPageDesigns"][0]["dataFlow"])
         self.assertNotIn(canonical_page_entry_path("schedule"), data["existingSource"])
-        self.assertEqual(create.call_args.kwargs["extra_model_kwargs"],
-                         {"thinking": {"type": "disabled"}, "reasoning_effort": "none"})
+        self.assertEqual(create.call_args.kwargs["extra_model_kwargs"], {"thinking": {"type": "disabled"}})
 
 
 @unittest.skipUnless(os.getenv("XCODEAGENT_LIVE_FRONTEND_DESIGN") == "1", "需显式启用真实模型验收")
