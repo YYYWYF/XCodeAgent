@@ -162,7 +162,10 @@ def table_action(state, request, config):
     proposal, inspected, question = propose_tables(
         workspace, data, database, item, targets, resources, sections, request.feedback,
     )
+    if isinstance(question, list) and question:
+        return {"tableQuestions": question}
     if question:
+        # 需要重新选表的操作提示不能通过文字回答解决。
         return {"question": question}
     # 复用已有表时不创建空的 SQL 提案，仍须由用户确认采用接口用表关系。
     changes = design_changes(workspace, config, source, proposal, database) if proposal.changes else []

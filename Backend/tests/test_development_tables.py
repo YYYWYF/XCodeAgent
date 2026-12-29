@@ -48,7 +48,8 @@ class TableFlowTests(TestCase):
                  "endpoints": [ep], "authentication": {"required": False}, "schemas": {}}
         self.plan = {"artifact_type": "technical-plan", "confirmation_status": "confirmed", "entities": [],
                      "architecture": {}, "pages": [], "api_contracts": [group]}
-        self.inputs = {"items": [{"name": ep["name"]}], "builtin": True, "verifiedResources": [],
+        self.inputs = {"items": [{"name": ep["name"], "pageId": "orders", "purpose": ep["summary"]}],
+                       "builtin": True, "verifiedResources": [],
                        "sources": [{"kind": "compose"}]}
         self.commit()
         self.agent = self.enterContext(patch("app.agents.main.planning_source_agent.run_structure_agent"))

@@ -92,14 +92,31 @@ class TableDesignTests(TestCase):
                 self.assertEqual(self.agent.call_count, 2)
                 self.assertNotIn(markdown.splitlines()[-3-index], self.agent.call_args.args[2])
 
+    def test_table_answer_validation(self):
+        """原始要求达到上限时仍能提交独立回答，拒绝空答案和模型建议字段。"""
+        from pydantic import ValidationError
+        from app.protocols.technical_planning_configuration import TechnicalPlanningConfigurationAction
+
+        data = dict(workspaceRoot="workspace", applicationId="app", gateId="gate", action="designTables",
+                    feedback="要" * 4000)
+        row = {"question": "编码多长？", "answer": " 48 位 "}
+        request = TechnicalPlanningConfigurationAction(**data, tableAnswers=[row])
+        self.assertEqual(request.tableAnswers[0].answer, "48 位")
+        for invalid in ({**row, "answer": "  "}, {**row, "suggestion": "48 位"}):
+            with self.assertRaises(ValidationError):
+                TechnicalPlanningConfigurationAction(**data, tableAnswers=[invalid])
+
     def test_questions_and_unknown_relations(self):
         """追问使用业务名称，拒绝没有实际字段依据的关联。"""
         self.agent.return_value = """## 待确认问题
 | 问题 | 原因 | 建议 |
 | --- | --- | --- |
-| T1 的编码是否唯一？ | | |
+| T1 的编码是否唯一？ | 用于去重 | T1 编码唯一 |
 | 由谁赋值？ | | |"""
-        self.assertEqual(table_action(self.state, self.request, {})["question"], "订单 的编码是否唯一？\n由谁赋值？")
+        self.assertEqual(table_action(self.state, self.request, {}), {"tableQuestions": [
+            {"question": "订单 的编码是否唯一？", "reason": "用于去重", "suggestion": "订单 编码唯一"},
+            {"question": "由谁赋值？", "reason": "", "suggestion": ""},
+        ]})
         self.agent.assert_called_once()
         self.agent.return_value = REUSE + """
 
@@ -158,6 +175,11 @@ class TableDesignTests(TestCase):
         sql = ("CREATE TABLE `app_orders` (`code` VARCHAR(48) NOT NULL COMMENT '编号', "
                "`status` VARCHAR(12) NOT NULL COMMENT '状态', PRIMARY KEY (`code`)) "
                "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='订单';")
+        self.agent.return_value = "## 待确认问题\n| 问题 | 原因 | 建议 |\n| --- | --- | --- |\n| 编码多长？ | | 48 位 |"
+        with patch("app.services.planning_table_actions.catalog", return_value=database):
+            self.assertEqual(table_action(self.state, self.request, {}), {"tableQuestions": [
+                {"question": "编码多长？", "reason": "", "suggestion": "48 位"},
+            ]})
         self.agent.return_value = "```sql\n" + sql + "\n```"
         with patch("app.services.planning_table_actions.catalog", return_value=database):
             self.assertEqual(table_action(self.state, self.request, {}), {"sql": sql})

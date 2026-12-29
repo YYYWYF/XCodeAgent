@@ -13,6 +13,7 @@ import { ContractRevisionDrawer } from './ContractRevisionDrawer'
 import { ContractConversation, inferredFields } from './ContractQuestions'
 import { CompositionResources, type CatalogEntry } from './CompositionResources'
 import { TableReview } from './TableReview'
+import { answersFor, nextQuestions, TableQuestions, type QuestionRow } from './TableQuestions'
 import { useTableSql } from './useTableSql'
 import { TableDesignReview, TableDesignScope } from './TableDesignScope'
 import { EndpointInspector } from '../DocPanel/TechnicalPlanEndpointInspector'
@@ -99,6 +100,10 @@ export default function ContractDrawer({
   const [statuses, setStatuses] = useState<string[]>(() => (carried?.changes || []).map(() => '结构已核验'))
   const [covered, setCovered] = useState([item.name])
   const [tableUsage, setTableUsage] = useState<TableUsage[]>([])
+  const [rows, setRows] = useState<QuestionRow[]>([])
+  const clarifying = rows.some(row => !row.resolved)
+  const askingDesign = rows.some(row => !row.resolved && !row.table)
+  const incomplete = rows.some(row => !row.resolved && !row.answer.trim())
   const [scopeCollapsed, setScopeCollapsed] = useState(false)
   const [tableTab, setTableTab] = useState('fields')
   const [relations, setRelations] = useState<TableRelation[]>([])
@@ -138,13 +143,14 @@ export default function ContractDrawer({
 
   /** 重试或修订 SQL 时不重复设计表结构，已受理的方案不允许更换脚本。 */
   async function retrySql(): Promise<void> {
-    if (!proposal?.markdown || started || locked || scopeChanged) return
+    if (!proposal?.markdown || started || locked || scopeChanged || incomplete || askingDesign) return
     setPending('design')
     setStatuses([])
     setError('')
     try {
-      await generateSql(proposal, changes, relations, feedback, missingSql ? 'retry' : 'revise')
-      setFeedback('')
+      const questions = await generateSql(proposal, changes, relations, feedback, missingSql ? 'retry' : 'revise', rows)
+      setRows(nextQuestions(rows, questions))
+      if (!questions.length) setFeedback('')
     } finally { setPending(undefined) }
   }
 
@@ -193,7 +199,7 @@ export default function ContractDrawer({
 
   /** 只有点击生成或提交修改意见时才调用模型，问题未解决时禁止确认旧预览。 */
   async function generate(design = false, decisions?: ContractDecisions, request?: ContractGeneration): Promise<void> {
-    if (locked || (design && createTable && started)) return
+    if (locked || (design && createTable && (started || (askingDesign && incomplete)))) return
     // 只读配置下允许按用户提交的意见修改契约，沿用已绑定的数据源。
     if (configurationReadOnly && !request?.feedback?.trim() && !decisions) return
     if (!design && (generationBlocked || onRebind)) return
@@ -206,7 +212,7 @@ export default function ContractDrawer({
       if (!design) await beforeReplace?.()
       const result = await requestTechnicalConfiguration(context, {
         action: design ? 'designTables' : 'contract', target: item.name,
-        ...(design && createTable ? { coveredTargets: covered } : {}),
+        ...(design && createTable ? { coveredTargets: covered, tableAnswers: answersFor(rows) } : {}),
         ...(!design && onDraft ? { saveDraft: true, draftId } : {}),
         ...(!design && beforeReplace ? { replaceSource: true } : {}),
         ...(decisions && review ? { reviewId: review.id, decisions } : {}),
@@ -227,6 +233,14 @@ export default function ContractDrawer({
       }
       if (result.source && !proposal) setSelection(result.source)
       if (design) {
+        const designRows = rows.filter(row => !row.table)
+        if (result.tableQuestions?.length) {
+          setRows(nextQuestions(designRows, result.tableQuestions.map(row => ({ ...row, answer: '' }))))
+          setScopeCollapsed(true)
+          setQuestion('')
+          return
+        }
+        setRows(nextQuestions(designRows, []))
         if (result.tableUsage?.length) {
           setStatuses([])
           setProposal(result.proposal)
@@ -238,7 +252,8 @@ export default function ContractDrawer({
           setFeedback('')
           setQuestion('')
           if (result.proposal && result.changes?.length) {
-            await generateSql(result.proposal, result.changes, result.tableRelations || [], feedback)
+            const questions = await generateSql(result.proposal, result.changes, result.tableRelations || [], feedback, 'initial', designRows)
+            setRows(nextQuestions(designRows, questions))
           }
         }
       }
@@ -391,8 +406,9 @@ export default function ContractDrawer({
     <div className="pc-body">
       {createTable && <TableDesignScope item={item} inputs={inputs} selectedTables={selection.tables || []}
         collapsed={scopeCollapsed && !question} onCollapse={setScopeCollapsed} started={started}
-        canCollapse={!!tableUsage.length && !question} feedback={feedback} onFeedback={setFeedback}
-        covered={covered} disabled={locked || started} onChange={setCovered} />}
+        canCollapse={(clarifying || !!tableUsage.length) && !question} feedback={feedback} onFeedback={setFeedback}
+        covered={covered} disabled={locked || started} onChange={names => { setCovered(names); setRows([]) }} />}
+      {createTable && clarifying && <TableQuestions rows={rows} disabled={locked} onChange={setRows} />}
       {!answeringInPanel && !createTable && !reviewing && <section className="pc-source">
         <div className="pc-heading"><strong>数据来源</strong>
           {!configurationReadOnly && (!review || configureConflict) && !tableMode &&
@@ -457,15 +473,15 @@ export default function ContractDrawer({
               onFeedbackChange(event.target.value)
             }} />
         </section>}
-        {reuseOnly && !question && <section className="pc-tables">
+        {reuseOnly && !question && !askingDesign && <section className="pc-tables">
           <Alert showIcon type={scopeChanged ? 'warning' : 'success'}
             message={scopeChanged ? '覆盖范围已变更，请重新设计。' : '已有表可以覆盖所选接口。确认后将使用当前接口对应的表。'} />
           <TableDesignReview plans={[]} inputs={inputs} usage={tableUsage} relations={relations}
             results={[]} locked={locked} />
         </section>}
-        {!!changes.length && !question && <section className="pc-tables">
-          {(missingSql || progress || verified || !tableUsage.length) && <Alert showIcon
-            action={missingSql && !progress && !started && !scopeChanged && proposal?.markdown ?
+        {!!changes.length && !question && !askingDesign && <section className="pc-tables">
+          {((missingSql && !clarifying) || progress || verified || !tableUsage.length) && <Alert showIcon
+            action={missingSql && !clarifying && !progress && !started && !scopeChanged && proposal?.markdown ?
               <Button size="small" disabled={locked} onClick={() => void retrySql()}>重试未完成的 SQL</Button> : undefined}
             type={verified ? 'success' : missingSql && !progress ? 'warning' : 'info'} message={progress || (missingSql
             ? '部分表尚未生成 SQL，请补充要求后重试。'
@@ -479,7 +495,7 @@ export default function ContractDrawer({
           {tableUsage.length ? <TableDesignReview plans={changes} inputs={inputs} usage={tableUsage} relations={relations} results={statuses}
             activeTab={tableTab} onTabChange={setTableTab}
             onRegenerate={proposal?.markdown && !started && !scopeChanged ? () => void retrySql() : undefined}
-            locked={locked || scopeChanged || statuses.some(s => s?.startsWith('已受理') || s === '执行中' || s === '结果待核对')}
+            locked={locked || clarifying || scopeChanged || statuses.some(s => s?.startsWith('已受理') || s === '执行中' || s === '结果待核对')}
             onExecute={table => void checkTables(table)} />
           : <TableReview plans={changes} inputs={inputs} preview target={item.name}
             results={statuses} locked={locked || statuses.some(s => s?.startsWith('已受理') || s === '执行中' || s === '结果待核对')}
@@ -497,9 +513,12 @@ export default function ContractDrawer({
     footer={<div className="pc-footer">
       <Button disabled={locked} onClick={onClose}>返回选源</Button>
       <div className="pc-actions">
-        {proposal && !started && <Button disabled={locked} onClick={() => void generate(true)}>重新设计</Button>}
-        {reuseOnly && !scopeChanged && !question && <Button type="primary" disabled={locked} onClick={useVerifiedTables}>使用已有表</Button>}
-        {!proposal ? <Button type={reuseOnly && !scopeChanged ? 'default' : 'primary'} loading={pending === 'design'} disabled={locked}
+        {proposal && !started && !askingDesign && <Button disabled={locked} onClick={() => void generate(true)}>重新设计</Button>}
+        {!clarifying && reuseOnly && !scopeChanged && !question && <Button type="primary" disabled={locked} onClick={useVerifiedTables}>使用已有表</Button>}
+        {clarifying ? <Button type="primary" loading={pending === 'design'}
+          disabled={locked || incomplete || (!askingDesign && scopeChanged)}
+          onClick={() => askingDesign ? void generate(true) : void retrySql()}>确认并继续生成</Button>
+          : !proposal ? <Button type={reuseOnly && !scopeChanged ? 'default' : 'primary'} loading={pending === 'design'} disabled={locked}
           onClick={() => void generate(true)}>{reuseOnly ? '重新设计' : 'AI 设计表结构'}</Button>
           : question ? null
           : verified && !scopeChanged ? <Button type="primary" disabled={locked} onClick={useVerifiedTables}>使用已核验的表</Button>

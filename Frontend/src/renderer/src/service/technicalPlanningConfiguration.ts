@@ -38,6 +38,8 @@ export type TablePlan = TableRef & {
   sql: string
 }
 export type TableProposal = { sourceId: string; changes: unknown[]; markdown?: string }
+export type TableQuestion = { question: string; reason: string; suggestion: string }
+export type TableAnswer = { question: string; answer: string }
 export type TableUsage = { target: string; tables: string[] }
 export type TableRelation = {
   fromTable: string
@@ -143,6 +145,7 @@ export type PlanningInputs = {
 
 export type TechnicalPlanningConfiguration = {
   sql?: string
+  tableQuestions?: TableQuestion[]
   tableUsage?: TableUsage[]
   tableRelations?: TableRelation[]
   batch?: PlanningBatch
@@ -192,10 +195,10 @@ export type TechnicalConfigurationValues = {
 }
 
 export type TechnicalConfigurationRequest = PlanningBatchRequest | { action: 'read' | 'prepare' }
-  | { action: 'generateTableSql'; target: string; source: SourceChoice; proposal: TableProposal; table: string; feedback: string }
+  | { action: 'generateTableSql'; tableAnswers?: TableAnswer[]; target: string; source: SourceChoice; proposal: TableProposal; table: string; feedback: string }
   | { action: 'verifyTables' | 'executeTable'; target: string; source: SourceChoice; proposal: TableProposal; confirmed?: boolean; table?: string }
   | { action: 'inspectTables'; source?: SourceChoice }
-  | { action: 'contract' | 'designTables'; proposal?: TableProposal; target: string; source: SourceChoice; previous?: PlanningContract['group']; feedback: string; saveDraft?: boolean; replaceSource?: boolean; draftId?: string; coveredTargets?: string[]; reviewId?: string; decisions?: ContractDecisions }
+  | { action: 'contract' | 'designTables'; tableAnswers?: TableAnswer[]; proposal?: TableProposal; target: string; source: SourceChoice; previous?: PlanningContract['group']; feedback: string; saveDraft?: boolean; replaceSource?: boolean; draftId?: string; coveredTargets?: string[]; reviewId?: string; decisions?: ContractDecisions }
 
   | { action: 'inventory'; items: ApiItem[]; feedback: string; incremental?: boolean }
   | { action: 'save'; values: TechnicalConfigurationValues; configRevision: number }
@@ -268,8 +271,8 @@ export async function requestTechnicalConfiguration(
     (batchAction ? !latest.batch?.entries || !Array.isArray(latest.batch.order) :
       request.action === 'executeTable' ? !latest.operationId && !latest.statuses :
       request.action === 'inspectTables' || request.action === 'verifyTables' ? !latest.statuses :
-      request.action === 'designTables' ? !latest.tableUsage?.length && !latest.question :
-      request.action === 'generateTableSql' ? !latest.sql && !latest.question :
+      request.action === 'designTables' ? !latest.tableUsage?.length && !latest.tableQuestions?.length && !latest.question :
+      request.action === 'generateTableSql' ? !latest.sql && !latest.tableQuestions?.length :
       request.action === 'contract' ? !latest.contract?.group?.endpoints?.length && !latest.question :
       request.action === 'inventory' ? !Array.isArray(latest.items) : request.action !== 'prepare' && (!latest.auth || !latest.runiu || !latest.authorization))) {
     throw new Error(latest?.error?.message || '技术配置尚未同步，请重试。')

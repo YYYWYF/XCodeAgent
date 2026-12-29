@@ -35,16 +35,18 @@ class Proposal(InputModel):
     relations: list[Relation] = Field(default_factory=list, max_length=64)
 
 
-def read_questions(doc: Tables) -> str:
+def read_questions(doc: Tables) -> list[dict[str, str]]:
     """只接受独立的问题表，避免把不完整提案交付给下一阶段。"""
     rows = doc.rows("待确认问题", "问题 原因 建议", required=True)
     doc.finish()
     if not rows or len(rows) > 10 or any(not row["问题"] for row in rows):
         raise ValueError("请提供一至十个具体的待确认问题。")
-    return "\n".join(" · ".join(filter(None, (row["问题"], row["原因"], row["建议"]))) for row in rows)
+    if any(len(value) > 1000 for row in rows for value in row.values()):
+        raise ValueError("问题、原因和建议每项请限制在 1000 字以内。")
+    return [{"question": row["问题"], "reason": row["原因"], "suggestion": row["建议"]} for row in rows]
 
 
-def parse_design(markdown: str) -> Proposal | str:
+def parse_design(markdown: str) -> Proposal | list[dict[str, str]]:
     """从表设计原文派生校验对象，字段章节原文留给 SQL Agent。"""
     doc = Tables(markdown, prefix="# 技术规划\n")
     if "待确认问题" in doc.pending:
@@ -157,8 +159,10 @@ def propose_tables(workspace, data, database, item, targets, resources, sections
     def check(raw: str, _retry: bool) -> tuple:
         """只复核模型提案，实际库表检查和 SQL 执行留在原步骤。"""
         answer = parse_design(unwrap_markdown(raw)[0].strip())
-        if isinstance(answer, str):
-            return None, [], _resource_copy(answer, choices)[:2000]
+        if isinstance(answer, list):
+            return None, [], [
+                {key: _resource_copy(value, choices) for key, value in row.items()} for row in answer
+            ]
         _validate_relations(answer, inspected)
         for name, action in answer.operations.items():
             if action == "复用表" and name not in inspected:
@@ -187,7 +191,7 @@ def propose_tables(workspace, data, database, item, targets, resources, sections
                 raise RowIssue(reason + f"本行应为「{missing.pop()}」，保留原使用表。",
                                {"接口": unknown[0]}, title="接口使用关系")
             raise TableIssue(reason + "、".join(targets), "接口使用关系")
-        return answer, [{"table": name} for name in inspected], ""
+        return answer, [{"table": name} for name in inspected], []
 
     prompt = design_prompt(item, sections, choices, feedback)
     return generate_checked(prompt, check, context=prompt, invoke=invoke, repair_invoke=repair_invoke)

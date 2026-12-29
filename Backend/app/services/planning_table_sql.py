@@ -17,7 +17,7 @@ def _sql_context(workspace, data, database, config, request, source):
     if not isinstance(markdown, str) or len(markdown) > 300000:
         raise ValueError("缺少表设计原文，请重新设计。")
     design = parse_design(markdown)
-    if isinstance(design, str) or len(design.changes) != len(plans):
+    if isinstance(design, list) or len(design.changes) != len(plans):
         raise ValueError("表设计范围已变化，请重新设计。")
     by_name = {}
     db, names = database
@@ -94,7 +94,7 @@ def generate_table_sql(workspace, data, database, config, request, source):
         raw = run_structure_agent("planning-table-sql", SQL_RULES, prompt)
         try:
             if raw.startswith("## 待确认问题"):
-                return {"question": read_questions(Tables(raw, prefix="# 技术规划\n"))}
+                return {"tableQuestions": read_questions(Tables(raw, prefix="# 技术规划\n"))}
             block = re.fullmatch(r"```sql[ \t]*\r?\n([\s\S]+?)\r?\n```", raw, re.I)
             if not block or len(block[1]) > 65536:
                 raise ValueError("请仅返回一个完整的 sql 代码块。")

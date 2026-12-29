@@ -95,6 +95,13 @@ class ContractBatchAction(_PlanningRequest):
         return self
 
 
+class TableAnswer(InputModel):
+    """建表追问仅接收问题与用户提交的答案。"""
+
+    question: str = Field(min_length=1, max_length=4096, pattern=r"\S")
+    answer: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+
+
 class TechnicalPlanningConfigurationAction(_PlanningRequest):
     """校验既有配置、清单、单份契约与表设计动作。"""
 
@@ -110,6 +117,7 @@ class TechnicalPlanningConfigurationAction(_PlanningRequest):
     items: list[ApiItem] = Field(default_factory=list, max_length=160)
     target: str = Field(default="", max_length=128)
     source: dict = Field(default_factory=dict)
+    tableAnswers: list[TableAnswer] = Field(default_factory=list, max_length=30)
     coveredTargets: list[str] = Field(default_factory=list, max_length=24)
     confirmed: bool = False
     table: str = Field(default="", max_length=64)
@@ -151,6 +159,13 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
                 request = ContractBatchAction.model_validate(raw)
             else:
                 request = TechnicalPlanningConfigurationAction.model_validate(raw)
+                if request.tableAnswers:
+                    if request.action not in {"designTables", "generateTableSql"}:
+                        raise ValueError("只有表设计和 SQL 生成可以提交建表回答。")
+                    # 原始建表要求与逐题回答分别校验，避免长要求截断答案。
+                    request.feedback += "\n\n## 用户已回答的建表问题\n" + "\n".join(
+                        f"问：{row.question}\n答：{row.answer}" for row in request.tableAnswers
+                    )
                 if request.decisions or request.reviewId:
                     if not (request.saveDraft and request.decisions and request.reviewId):
                         raise ValueError("请关联本轮问题和回答。")
@@ -210,7 +225,8 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
 
                 result = await asyncio.to_thread(table_action, state, request, config)
                 return AgUiActionResult(data={**result, "configRevision": config["configRevision"]},
-                                        message="请核对生成的 SQL。" if result.get("sql") else "请核对表结构和变更范围。")
+                                        message="请补充建表信息。" if result.get("tableQuestions") else
+                                        "请核对生成的 SQL。" if result.get("sql") else "请核对表结构和变更范围。")
             if request.action == "contract":
                 from app.services.planning_contracts import preview
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import './technicalPlanDiff.test'
 import './technicalPlanEditor.test'
+import './tableQuestions.test'
 import { installRendererDom } from './rendererDomHarness'
 import { test } from 'node:test'
 import { createElement } from 'react'

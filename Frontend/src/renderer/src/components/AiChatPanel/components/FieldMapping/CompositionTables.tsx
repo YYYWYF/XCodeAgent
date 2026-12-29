@@ -37,7 +37,7 @@ export default function CompositionTables({ context, target, builtin, source, di
   const locked = busy || disabled
 
   /** 统一锁定异步动作，错误保留可核验的 SQL。 */
-  async function run(action: () => Promise<void>): Promise<void> {
+  async function run(action: () => Promise<unknown>): Promise<void> {
     setBusy(true)
     setError('')
     try { await action() }
@@ -79,6 +79,8 @@ export default function CompositionTables({ context, target, builtin, source, di
     const result = await requestDevelopmentTables(context, {
       action: 'designTables', target, source: selection, feedback: [source.rules, feedback].filter(Boolean).join('\n').slice(-4000)
     })
+    if (result.tableQuestions?.length) throw new Error(result.tableQuestions.map(row =>
+      [row.question, row.reason, row.suggestion].filter(Boolean).join(' · ')).join('\n'))
     if (result.question) throw new Error(result.question)
     const used = result.tableUsage?.find(row => row.target === target)?.tables
     if (!used?.length) throw new Error('缺少当前接口的用表说明。')

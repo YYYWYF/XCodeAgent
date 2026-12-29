@@ -16,6 +16,27 @@
     table th:last-child { width: 14%; }
     tbody tr:last-child td { border-bottom: none; }
   }
+  .pc-table-questions {
+    border: 1px solid var(--wb-border);
+    border-radius: 8px;
+    background: var(--wb-canvas);
+    header, .pc-feedback { padding: 12px 14px; }
+    header { flex-wrap: wrap; }
+    .pc-feedback { border-top: 1px solid var(--wb-border); }
+    details { color: var(--wb-text-secondary); font-size: 13px; }
+    summary { cursor: pointer; }
+    summary:hover, summary:focus-visible, code { color: var(--wb-accent); }
+    .pc-suggestion {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--wb-accent-soft);
+      span { white-space: pre-wrap; }
+    }
+  }
   .pc-table-scope {
     border: 1px solid var(--wb-border);
     border-radius: 8px;

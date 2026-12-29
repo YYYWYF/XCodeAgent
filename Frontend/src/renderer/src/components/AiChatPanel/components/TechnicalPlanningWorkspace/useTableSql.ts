@@ -1,4 +1,5 @@
 import { requestDevelopmentTables, type DevelopmentTableContext } from '../../../../service/developmentTables'
+import { answersFor, type QuestionRow } from './TableQuestions'
 import { useState } from 'react'
 import { requestTechnicalConfiguration, type SourceChoice, type TablePlan, type TableProposal, type TableRelation } from '../../../../service/technicalPlanningConfiguration'
 
@@ -24,7 +25,8 @@ export function useTableSql(context: Parameters<typeof requestTechnicalConfigura
 
   /** 失败时只重试缺失项；主动修订时保留上一版供模型参考。 */
   async function generateSql(base: TableProposal, plans: TablePlan[], links: TableRelation[], feedback: string,
-    mode: 'initial' | 'retry' | 'revise' = 'initial') {
+    mode: 'initial' | 'retry' | 'revise' = 'initial', rows: QuestionRow[] = []) {
+    const questions: QuestionRow[] = []
     const revise = mode === 'revise'
     let next = revise ? plans.map(plan => ({ ...plan, sql: '' })) : plans
     const queue = orderedTables(next, links)
@@ -38,13 +40,20 @@ export function useTableSql(context: Parameters<typeof requestTechnicalConfigura
           const changes = next.map((plan, i) => plan.table === table ? plans[i] : plan)
           const action = {
             action: 'generateTableSql' as const, target, source, table, proposal: { ...base, changes },
+            ...(!('technicalPlanHash' in context) && { tableAnswers: answersFor(rows, table) }),
             feedback: [feedback, mode === 'retry' && issues[table] && '上次待处理问题：' + issues[table]]
               .filter(Boolean).join('\n').slice(0, 4000)
           }
           const result = 'technicalPlanHash' in context
             ? await requestDevelopmentTables(context, action) : await requestTechnicalConfiguration(context, action)
+          if (result.tableQuestions?.length) {
+            if ('technicalPlanHash' in context) throw new Error(result.tableQuestions.map(row =>
+              [row.question, row.reason, row.suggestion].filter(Boolean).join(' · ')).join('\n'))
+            questions.push(...result.tableQuestions.map(row => ({ ...row, table, answer: '' })))
+            continue
+          }
           const sql = result.sql
-          if (!sql) throw new Error(result.question || '未收到 SQL。')
+          if (!sql) throw new Error('未收到 SQL。')
           next = next.map(plan => plan.table === table ? { ...plan, sql } : plan)
           update({ ...base, changes: next }, next)
         } catch (cause) {
@@ -52,6 +61,7 @@ export function useTableSql(context: Parameters<typeof requestTechnicalConfigura
           setIssues({ ...errors })
         }
       }
+      return questions
     } finally { setProgress('') }
   }
   return { progress, issues, generateSql }
