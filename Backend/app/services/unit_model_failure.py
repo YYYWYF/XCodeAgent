@@ -6,13 +6,18 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-import anthropic
 import httpx
 import openai
 
+from app.compat.provider_compat import optional_anthropic_exceptions
 from app.domain.execution_recovery import ExecutionFailureEvidence, ExecutionFailureOrigin
 from app.services.planning_issues import ValidationIssue
 from app.services.model_transmit_client import ModelTransmitError
+
+_ANTHROPIC_TIMEOUT_ERRORS = optional_anthropic_exceptions("APITimeoutError")
+_ANTHROPIC_VALIDATION_ERRORS = optional_anthropic_exceptions("APIResponseValidationError")
+_ANTHROPIC_STATUS_ERRORS = optional_anthropic_exceptions("APIStatusError")
+_ANTHROPIC_CONNECTION_ERRORS = optional_anthropic_exceptions("APIConnectionError")
 
 
 MODEL_SETUP_FAILED = "UNIT_GENERATION_MODEL_SETUP_FAILED"
@@ -81,11 +86,11 @@ def classify_unit_model_failure(
         if isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
             return UnitModelFailure(MODEL_HTTP_ERROR, stage, http_status=status, provider_error_code=cause.code)
         return UnitModelFailure(MODEL_CALL_FAILED, stage, provider_error_code=cause.code)
-    if isinstance(cause, (openai.APITimeoutError, anthropic.APITimeoutError, httpx.TimeoutException)):
+    if isinstance(cause, (openai.APITimeoutError, *_ANTHROPIC_TIMEOUT_ERRORS, httpx.TimeoutException)):
         return UnitModelFailure(MODEL_REQUEST_TIMEOUT, stage)
-    if isinstance(cause, (openai.APIResponseValidationError, anthropic.APIResponseValidationError)):
+    if isinstance(cause, (openai.APIResponseValidationError, *_ANTHROPIC_VALIDATION_ERRORS)):
         return UnitModelFailure(MODEL_RESPONSE_INVALID, stage, http_status=_status(cause))
-    if isinstance(cause, (openai.APIStatusError, anthropic.APIStatusError)):
+    if isinstance(cause, (openai.APIStatusError, *_ANTHROPIC_STATUS_ERRORS)):
         status = _status(cause)
         if status is not None and 400 <= status <= 599:
             return UnitModelFailure(
@@ -96,7 +101,7 @@ def classify_unit_model_failure(
             MODEL_CALL_FAILED, stage, http_status=status,
             provider_error_code=_provider_code(cause),
         )
-    if isinstance(cause, (openai.APIConnectionError, anthropic.APIConnectionError, httpx.TransportError)):
+    if isinstance(cause, (openai.APIConnectionError, *_ANTHROPIC_CONNECTION_ERRORS, httpx.TransportError)):
         return UnitModelFailure(MODEL_CONNECTION_FAILED, stage)
     if isinstance(cause, openai.APIError):
         return UnitModelFailure(
@@ -169,7 +174,7 @@ def _provider_code(cause: Exception) -> str | None:
 
     if isinstance(cause, openai.APIError):
         value = cause.code
-    elif isinstance(cause, anthropic.APIStatusError):
+    elif isinstance(cause, _ANTHROPIC_STATUS_ERRORS):
         value = cause.type
     else:
         return None

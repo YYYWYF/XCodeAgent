@@ -7,7 +7,6 @@ import unittest
 from io import BytesIO
 from unittest.mock import Mock, patch
 
-import anthropic
 import httpx
 import httpx2
 import openai
@@ -20,7 +19,15 @@ from langchain_openai.chat_models.base import _convert_delta_to_message_chunk
 from langsmith import tracing_context
 
 from app.agents.transmit_chat_model import TransmitChatModel
+from app.compat.provider_compat import (
+    has_langchain_anthropic,
+    optional_anthropic,
+    optional_anthropic_submodule,
+    optional_chat_anthropic,
+)
 from app.config import Settings
+
+anthropic = optional_anthropic()
 from app.observability.model_stream_timing import has_effective_model_delta
 from app.protocols.requirement_materials import build_requirement_material_stream
 from tests.test_requirement_image_recognition import recognition_payload
@@ -123,28 +130,35 @@ class ModelStreamAdapterTests(unittest.TestCase):
 
     def test_sdk_real_converters_and_final_aggregate(self):
         """锁定版本 SDK 的 thinking/tool 增量有效，签名和完整结果补帧无效。"""
-        from langchain_anthropic import ChatAnthropic
-        from anthropic.types import RawContentBlockDeltaEvent
         delta = _convert_delta_to_message_chunk({"tool_calls": [{"index": 0, "id": "id",
                     "function": {"name": "lookup", "arguments": ""}}]}, AIMessageChunk)
         self.assertTrue(has_effective_model_delta("", ChatGenerationChunk(message=delta)))
-        anthropic = ChatAnthropic(model="claude-test", api_key="fixture")
-        for data, expected in (({"type": "thinking_delta", "thinking": "thought"}, True),
-                               ({"type": "signature_delta", "signature": "signed"}, False),
-                               ({"type": "input_json_delta", "partial_json": "{"}, True)):
-            message, _ = anthropic._make_message_chunk_from_anthropic_event(
-                RawContentBlockDeltaEvent(type="content_block_delta", index=0, delta=data),
-                coerce_content_to_string=False)
-            self.assertEqual(has_effective_model_delta(message.content, ChatGenerationChunk(message=message)), expected)
+        ChatAnthropic = optional_chat_anthropic()
+        anthropic_types = optional_anthropic_submodule("types")
+        if ChatAnthropic is not None and anthropic_types is not None:
+            RawContentBlockDeltaEvent = anthropic_types.RawContentBlockDeltaEvent
+            anthropic_model = ChatAnthropic(model="claude-test", api_key="fixture")
+            for data, expected in (({"type": "thinking_delta", "thinking": "thought"}, True),
+                                   ({"type": "signature_delta", "signature": "signed"}, False),
+                                   ({"type": "input_json_delta", "partial_json": "{"}, True)):
+                message, _ = anthropic_model._make_message_chunk_from_anthropic_event(
+                    RawContentBlockDeltaEvent(type="content_block_delta", index=0, delta=data),
+                    coerce_content_to_string=False)
+                self.assertEqual(has_effective_model_delta(message.content, ChatGenerationChunk(message=message)), expected)
         model = ChatOpenAI(api_key="fixture", model="test")
         final = model._get_generation_chunk_from_completion({"model": "test", "choices": [
             {"message": {"role": "assistant", "content": "whole"}, "finish_reason": "stop"}]})
         self.assertFalse(has_effective_model_delta(final.text, final))
 
+    @unittest.skipUnless(has_langchain_anthropic(), "当前环境未安装 Anthropic SDK")
     def test_anthropic_sync_async_stream_and_nonstream(self):
         """真实 Anthropic thinking/tool 事件通过官方入口，完整消息无流式观测。"""
-        from langchain_anthropic import ChatAnthropic
-        from anthropic.types import Message, RawContentBlockDeltaEvent, RawMessageDeltaEvent
+        ChatAnthropic = optional_chat_anthropic()
+        anthropic_types = optional_anthropic_submodule("types")
+        assert ChatAnthropic is not None and anthropic_types is not None
+        Message = anthropic_types.Message
+        RawContentBlockDeltaEvent = anthropic_types.RawContentBlockDeltaEvent
+        RawMessageDeltaEvent = anthropic_types.RawMessageDeltaEvent
         events = [RawContentBlockDeltaEvent(type="content_block_delta", index=0, delta=delta) for delta in (
             {"type": "signature_delta", "signature": "signed"},
             {"type": "thinking_delta", "thinking": "thought"},
@@ -257,8 +271,10 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_material_recognition_streams_with_both_sdks(self):
         """两个协议都使用自己的 HTTP 栈，保留模型头并返回结构化结果。"""
-        for provider, http, path in (("anthropic", httpx2, "/v1/messages"),
-                                     ("openai", httpx, "/v1/chat/completions")):
+        cases = [("openai", httpx, "/v1/chat/completions")]
+        if anthropic is not None:
+            cases.insert(0, ("anthropic", httpx2, "/v1/messages"))
+        for provider, http, path in cases:
             requests = []
 
             async def respond(_transport, request):
@@ -295,7 +311,10 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_material_recognition_uses_configured_sdk_read_timeout(self):
         """两种 SDK 都使用材料模型独立读取超时，不再写死八十秒。"""
-        for provider, sdk, http in (("anthropic", anthropic, httpx2), ("openai", openai, httpx)):
+        cases = [("openai", openai, httpx)]
+        if anthropic is not None:
+            cases.insert(0, ("anthropic", anthropic, httpx2))
+        for provider, sdk, http in cases:
             async def respond(_transport, _request):
                 """返回本地成功流，只观察客户端实际收到的超时配置。"""
                 return self._model_stream(http)
@@ -309,6 +328,7 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events[-1]["result"]["requirementMaterial"]["status"], "completed")
             timeout.assert_called_once_with(12.5, connect=10.0)
 
+    @unittest.skipIf(anthropic is None, "当前环境未安装 Anthropic SDK")
     async def test_anthropic_stream_read_timeout_retries_with_smaller_image(self):
         """流开始后发生读取超时，缩图后只补发一次。"""
         widths = []
@@ -338,6 +358,7 @@ class MaterialRecognitionStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event["type"] == "CUSTOM" and event["value"].get("progress", {}).get("stage") == "retrying"
                             for event in events))
 
+    @unittest.skipIf(anthropic is None, "当前环境未安装 Anthropic SDK")
     async def test_anthropic_does_not_forward_gateway_headers_on_redirect(self):
         """网关重定向时不再发请求，日志不保留上游地址、正文或凭据。"""
         urls = []

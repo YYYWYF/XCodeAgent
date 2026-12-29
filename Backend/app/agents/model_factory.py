@@ -3,11 +3,11 @@ from typing import Any
 from copy import deepcopy
 
 import httpx
-from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 from langchain_core.language_models.chat_models import BaseChatModel
 from app.agents.transmit_chat_model import TransmitChatModel
 
+from app.compat.provider_compat import require_chat_anthropic
 from app.config import Settings
 from app.agents.model_request_headers import OpenCodeGoChatAnthropic, OpenCodeGoChatOpenAI
 from app.services.model_output_logger import ModelOutputLogHandler
@@ -124,25 +124,40 @@ def create_chat_model(
     from app.observability.telemetry import enabled
 
     openai_class = OpenCodeGoChatOpenAI if settings.model_opencode_go_headers_enabled else ChatOpenAI
-    anthropic_class = OpenCodeGoChatAnthropic if settings.model_opencode_go_headers_enabled else ChatAnthropic
     sync_hooks = {"request": [check_model_request], "response": [guard_model_response]}
     async_hooks = {"request": [check_async_model_request], "response": [guard_async_model_response]}
-    if enabled():
+    telemetry_enabled = enabled()
+    if telemetry_enabled:
         from app.agents.direct_model_observation import (
-            ObservedChatAnthropic, ObservedChatOpenAI,
-            ObservedOpenCodeGoChatAnthropic, ObservedOpenCodeGoChatOpenAI,
+            ObservedChatOpenAI,
+            ObservedOpenCodeGoChatOpenAI,
             async_direct_headers_received, async_direct_request_started,
             direct_headers_received, direct_request_started,
         )
 
         openai_class = ObservedOpenCodeGoChatOpenAI if settings.model_opencode_go_headers_enabled else ObservedChatOpenAI
-        anthropic_class = ObservedOpenCodeGoChatAnthropic if settings.model_opencode_go_headers_enabled else ObservedChatAnthropic
         sync_hooks["request"].append(direct_request_started)
         sync_hooks["response"].append(direct_headers_received)
         async_hooks["request"].append(async_direct_request_started)
         async_hooks["response"].append(async_direct_headers_received)
 
     if settings.model_provider == "anthropic":
+        # 仅在显式选择 Anthropic 原生协议时解析真实 ChatAnthropic，未安装时抛出清晰中文提示。
+        base_chat_anthropic = require_chat_anthropic()
+        anthropic_class = OpenCodeGoChatAnthropic if settings.model_opencode_go_headers_enabled else base_chat_anthropic
+        if telemetry_enabled:
+            from app.agents.direct_model_observation import (
+                ObservedChatAnthropic,
+                ObservedOpenCodeGoChatAnthropic,
+            )
+
+            anthropic_class = (
+                ObservedOpenCodeGoChatAnthropic
+                if settings.model_opencode_go_headers_enabled
+                else ObservedChatAnthropic
+            )
+        if anthropic_class is None:
+            anthropic_class = require_chat_anthropic()
         # Anthropic 原生协议：走 /v1/messages，使用 x-api-key + anthropic-version 鉴权
         # 注意 ChatAnthropic 的字段名与 ChatOpenAI 不同：anthropic_api_url / anthropic_api_key
         # 显式传 max_tokens：ChatAnthropic 默认 None 会让 Anthropic SDK 退回 1024，

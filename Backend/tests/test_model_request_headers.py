@@ -8,14 +8,17 @@ import unittest
 from unittest.mock import patch
 from uuid import UUID
 
-import anthropic
 import httpx2 as anthropic_httpx
 import httpx
 import openai
 from langchain_core.runnables import RunnableLambda
 
 from app.agents.model_factory import create_chat_model
+from app.compat.provider_compat import has_langchain_anthropic, optional_anthropic
 from app.config import Settings
+
+anthropic = optional_anthropic()
+_TEST_PROVIDERS = ("openai", "anthropic") if has_langchain_anthropic() else ("openai",)
 
 
 class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
@@ -110,7 +113,7 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_omits_headers_in_both_protocols_and_all_call_modes(self) -> None:
         """关闭时四种调用路径都不自动发送 Go session 或客户端身份请求头。"""
 
-        for provider in ("openai", "anthropic"):
+        for provider in _TEST_PROVIDERS:
             model = await self._model(provider, enabled=False)
             config = {"configurable": {"thread_id": "ignored"}}
             model.invoke("hello", config=config)
@@ -124,7 +127,7 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_enabled_uses_stable_thread_across_calls_and_inherited_config(self) -> None:
         """两个协议在同步调用、工具绑定和嵌套 runnable 中使用同一会话 ID。"""
 
-        for provider in ("openai", "anthropic"):
+        for provider in _TEST_PROVIDERS:
             model = await self._model(provider)
             config = {"configurable": {"thread_id": "thread-a"}}
             extras = {"x-test-call": "kept"}
@@ -145,7 +148,7 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_shared_model_concurrent_sessions_and_async_stream_do_not_leak(self) -> None:
         """同一缓存模型的并发异步请求及流式请求各自保留会话头。"""
 
-        for provider in ("openai", "anthropic"):
+        for provider in _TEST_PROVIDERS:
             model = await self._model(provider)
             await asyncio.gather(*[
                 model.ainvoke("hello", config={"configurable": {"thread_id": thread}})
@@ -158,7 +161,7 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_standalone_session_is_stable_and_unique_per_model(self) -> None:
         """无会话上下文时多轮请求共享实例 UUID，不同模型实例不共享它。"""
 
-        for provider in ("openai", "anthropic"):
+        for provider in _TEST_PROVIDERS:
             model = await self._model(provider)
             model.invoke("hello")
             await model.ainvoke("hello")
@@ -175,7 +178,7 @@ class OpenCodeGoHeaderTests(unittest.IsolatedAsyncioTestCase):
         self.settings = replace(self.settings, model_base_url="https://opencode.ai/zen/go/v1")
         self.failure_message = "Upstream request failed: [model_coming_soon] This model is coming soon."
         self.failure = lambda request: json.loads(request.content).get("stream")
-        for provider in ("openai", "anthropic"):
+        for provider in _TEST_PROVIDERS:
             for mode in ("invoke", "ainvoke", "stream", "astream"):
                 thread = f"route-{provider}-{mode}"
                 config = {"configurable": {"thread_id": thread}}

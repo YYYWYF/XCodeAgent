@@ -64,8 +64,7 @@ for package_name in (
     "code_review_graph",
     "tree_sitter",
     "tree_sitter_language_pack",
-    # 材料识别直接调用原生 SDK，图片处理需要随包携带动态库。
-    "anthropic",
+    # 图片处理需要随包携带动态库，行内构建显式排除 Anthropic SDK。
     "httpx2",
     "PIL",
 ):
@@ -88,7 +87,6 @@ for distribution_name in (
     "code-review-graph",
     "tree-sitter",
     "tree-sitter-language-pack",
-    "anthropic",
     "httpx2",
     "Pillow",
 ):
@@ -110,7 +108,6 @@ for package_name in (
     "code_review_graph",
     "tree_sitter",
     "tree_sitter_language_pack",
-    "anthropic",
     "httpx2",
     "PIL",
 ):
@@ -134,8 +131,8 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
+    runtime_hooks=[str(backend_root / "packaging" / "pyi_rth_provider_compat.py")],
+    excludes=["anthropic", "langchain_anthropic"],
     noarchive=False,
     optimize=0,
 )

@@ -10,13 +10,16 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_openai.chat_models.base import _convert_message_to_dict
-from langchain_anthropic.chat_models import _format_messages
 
 from app.agents.frontend.context_guard import CONTEXT_ID, STATIC_ID, FrontendContextGuard
 from app.agents.frontend.execution_scope import FrontendTaskExecutionScope
 from app.agents.frontend.generator import _scoped_generation_prompt
 from app.agents.frontend.model_context import INITIAL_TASKS_ID
 from app.agents.frontend.task_packet import PAGE
+from app.compat.provider_compat import optional_langchain_anthropic_submodule
+
+_anthropic_chat_models = optional_langchain_anthropic_submodule("chat_models")
+_format_messages = getattr(_anthropic_chat_models, "_format_messages", None)
 from tests import test_frontend_build_harness as harness
 from tests.test_frontend_build_execution import _packet, _create_file, _PAGE, _API
 from tests.test_frontend_file_versions import _stat_view
@@ -251,8 +254,10 @@ class FrontendRequestHistoryTests(unittest.TestCase):
             self.assertIn("core_documents", static["text"])
             snapshots.append(static)
         self.assertEqual(snapshots[0], snapshots[1])
-        for serialize in (lambda m: _convert_message_to_dict(m[0]),
-                          lambda m: _format_messages(m, model="test")[0]):
+        serializers = [lambda m: _convert_message_to_dict(m[0])]
+        if _format_messages is not None:
+            serializers.append(lambda m: _format_messages(m, model="test")[0])
+        for serialize in serializers:
             first, second = [json.dumps(serialize(messages), ensure_ascii=False) for messages in model.inputs]
             prefix = first.split("平台状态为权威", 1)[0]
             self.assertEqual(prefix, second.split("平台状态为权威", 1)[0])

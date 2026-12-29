@@ -9,11 +9,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import anthropic
 import httpx
 import openai
 
+from app.compat.provider_compat import optional_anthropic
 from app.protocols.workflow import build_workflow_ag_ui_stream
+
+anthropic = optional_anthropic()
 from app.persistence.execution_recovery import get_execution
 from app.services import planning_run as transitions
 from app.services.dag_planning_orchestrator import DagPlanningError
@@ -43,16 +45,17 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
         failed_response = httpx.Response(429, request=request)
         valid_response = httpx.Response(200, request=request)
         missing_response = openai.APIConnectionError(request=request)
-        cases = (
+        cases = [
             (openai.APITimeoutError(request=request), MODEL_REQUEST_TIMEOUT, None),
             (openai.APIConnectionError(request=request), MODEL_CONNECTION_FAILED, None),
             (openai.APIStatusError("secret-token", response=failed_response, body={"code": "rate_limit"}), MODEL_HTTP_ERROR, 429),
             (openai.APIResponseValidationError(valid_response, body={"secret": "secret-token"}), MODEL_RESPONSE_INVALID, 200),
-            (anthropic.APITimeoutError(request=request), MODEL_REQUEST_TIMEOUT, None),
             (httpx.ConnectTimeout("late"), MODEL_REQUEST_TIMEOUT, None),
             (missing_response, MODEL_CONNECTION_FAILED, None),
             (RuntimeError("secret-token"), MODEL_CALL_FAILED, None),
-        )
+        ]
+        if anthropic is not None:
+            cases.append((anthropic.APITimeoutError(request=request), MODEL_REQUEST_TIMEOUT, None))
         for error, code, status in cases:
             with self.subTest(error=type(error).__name__):
                 fact = classify_unit_model_failure(error, stage="model_invoke")
@@ -75,33 +78,34 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
         """用项目安装的 OpenAI 与 Anthropic SDK 验证 HTTP 200 流内错误形状。"""
 
         request = httpx.Request("POST", "https://example.invalid/v1/messages")
-        anthropic_client = anthropic.Anthropic(api_key="test-token")
-        anthropic_response = httpx.Response(
-            200,
-            request=request,
-            content=(
-                b'event: error\ndata: '
-                b'{"type":"error","error":{"type":"api_error",'
-                b'"message":"private-stream-body"}}\n\n'
-            ),
-        )
-        anthropic_stream = anthropic.Stream(
-            cast_to=dict, response=anthropic_response, client=anthropic_client,
-        )
-        try:
-            with self.assertRaises(anthropic.APIStatusError) as anthropic_error:
-                next(anthropic_stream)
-        finally:
-            anthropic_client.close()
+        if anthropic is not None:
+            anthropic_client = anthropic.Anthropic(api_key="test-token")
+            anthropic_response = httpx.Response(
+                200,
+                request=request,
+                content=(
+                    b'event: error\ndata: '
+                    b'{"type":"error","error":{"type":"api_error",'
+                    b'"message":"private-stream-body"}}\n\n'
+                ),
+            )
+            anthropic_stream = anthropic.Stream(
+                cast_to=dict, response=anthropic_response, client=anthropic_client,
+            )
+            try:
+                with self.assertRaises(anthropic.APIStatusError) as anthropic_error:
+                    next(anthropic_stream)
+            finally:
+                anthropic_client.close()
 
-        anthropic_fact = classify_unit_model_failure(
-            anthropic_error.exception, stage="model_invoke",
-        )
-        self.assertEqual(anthropic_fact.code, MODEL_CALL_FAILED)
-        self.assertEqual(anthropic_fact.http_status, 200)
-        self.assertEqual(anthropic_fact.provider_error_code, "api_error")
-        self.assertNotIn("HTTP 200", anthropic_fact.message)
-        self.assertNotIn("private-stream-body", anthropic_fact.message)
+            anthropic_fact = classify_unit_model_failure(
+                anthropic_error.exception, stage="model_invoke",
+            )
+            self.assertEqual(anthropic_fact.code, MODEL_CALL_FAILED)
+            self.assertEqual(anthropic_fact.http_status, 200)
+            self.assertEqual(anthropic_fact.provider_error_code, "api_error")
+            self.assertNotIn("HTTP 200", anthropic_fact.message)
+            self.assertNotIn("private-stream-body", anthropic_fact.message)
 
         openai_client = openai.OpenAI(api_key="test-token")
         openai_response = httpx.Response(
@@ -191,6 +195,7 @@ class UnitModelFailureTests(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.Event().wait()
 
+    @unittest.skipIf(anthropic is None, "当前环境未安装 Anthropic SDK")
     async def test_sdk_boundary_reaches_ag_ui_and_durable_with_one_code(self) -> None:
         """实际 Anthropic HTTP 200 流内错误穿过 Issue、AG-UI 与持久化保持同一事实。"""
 

@@ -12,11 +12,14 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import anthropic
 import httpx
 import openai
 
+from app.compat.provider_compat import optional_anthropic
 from app.config import Settings
+
+anthropic = optional_anthropic()
+_DOC_PROVIDERS = ("anthropic", "openai") if anthropic is not None else ("openai",)
 from app.protocols.requirement_materials import build_requirement_material_stream
 from app.services.requirement_document_parser import (
     MATERIAL_MODEL_INPUT_BYTES, MaterialChunk, MaterialFileRequest, parse_requirement_file, split_material_for_model,
@@ -158,11 +161,13 @@ class RequirementDocumentRecognitionTests(unittest.TestCase):
 
         async def run():
             """使用模拟流执行两个 SDK 入口，实际传输不会发送网络请求。"""
-            anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: _AnthropicStream()))
-            with patch("app.services.requirement_document_recognition.anthropic.Timeout", wraps=anthropic.Timeout) as timeout, \
-                 patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client):
-                anthropic_text = await _stream_anthropic(settings, material, "anthropic-test")
-            timeout.assert_called_once_with(12.5, connect=10.0)
+            anthropic_text = None
+            if anthropic is not None:
+                anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: _AnthropicStream()))
+                with patch("app.services.requirement_document_recognition.anthropic.Timeout", wraps=anthropic.Timeout) as timeout, \
+                     patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client):
+                    anthropic_text = await _stream_anthropic(settings, material, "anthropic-test")
+                timeout.assert_called_once_with(12.5, connect=10.0)
 
             openai_stream = _OpenAIStream()
             openai_client = SimpleNamespace(chat=SimpleNamespace(
@@ -174,7 +179,8 @@ class RequirementDocumentRecognitionTests(unittest.TestCase):
             return anthropic_text, openai_text
 
         anthropic_text, openai_text = asyncio.run(run())
-        self.assertEqual(anthropic_text, _response())
+        if anthropic is not None:
+            self.assertEqual(anthropic_text, _response())
         self.assertEqual(openai_text, _response())
 
     def test_each_document_entry_uses_material_total_timeout(self):
@@ -226,12 +232,13 @@ class RequirementDocumentRecognitionTests(unittest.TestCase):
         """两种 SDK 的长度终态都明确报错，不再降级成通用结构错误。"""
         settings = Settings(model_base_url="https://model.invalid", model_api_key="fixture", model_name="fixture")
         material = parse_requirement_file(_request()).entries[0]
-        anthropic_client = SimpleNamespace(messages=SimpleNamespace(
-            stream=lambda **_kwargs: _AnthropicStream(stop_reason="max_tokens"),
-        ))
-        with patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client), \
-             self.assertRaisesRegex(DocumentRecognitionError, "输出预算"):
-            asyncio.run(_stream_anthropic(settings, material, "length-test"))
+        if anthropic is not None:
+            anthropic_client = SimpleNamespace(messages=SimpleNamespace(
+                stream=lambda **_kwargs: _AnthropicStream(stop_reason="max_tokens"),
+            ))
+            with patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client), \
+                 self.assertRaisesRegex(DocumentRecognitionError, "输出预算"):
+                asyncio.run(_stream_anthropic(settings, material, "length-test"))
 
         openai_stream = _OpenAIStream(finish_reason="length")
         openai_client = SimpleNamespace(chat=SimpleNamespace(
@@ -407,13 +414,14 @@ class LongMaterialRecognitionTests(unittest.IsolatedAsyncioTestCase):
         """完整 JSON 也不能替代原生 SDK 完成标记，防止中途结束被标成功。"""
         entry = parse_requirement_file(_request()).entries[0]
         settings = Settings(model_base_url="https://model.invalid", model_api_key="fixture", model_name="fixture")
-        anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: _AnthropicStream(finished=False)))
         openai_client = SimpleNamespace(chat=SimpleNamespace(
             completions=SimpleNamespace(create=AsyncMock(return_value=_OpenAIStream(finish_reason=None))),
         ))
-        with patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client), \
-             self.assertRaises(_IncompleteStreamError):
-            await _stream_anthropic(settings, entry, "incomplete-anthropic")
+        if anthropic is not None:
+            anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: _AnthropicStream(finished=False)))
+            with patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client), \
+                 self.assertRaises(_IncompleteStreamError):
+                await _stream_anthropic(settings, entry, "incomplete-anthropic")
         with patch("app.services.requirement_document_recognition.openai.AsyncOpenAI", return_value=openai_client), \
              self.assertRaises(_IncompleteStreamError):
             await _stream_openai(settings, entry, "incomplete-openai")
@@ -501,7 +509,7 @@ class SlowRecognitionTests(unittest.IsolatedAsyncioTestCase):
         """建流后收到分析事件或纯空白均不续期，关闭流、补试一次并明确失败。"""
         from app.services.requirement_document_recognition import _recognize_part
 
-        for provider in ("anthropic", "openai"):
+        for provider in _DOC_PROVIDERS:
             streams = [_StalledStream(provider, whitespace_only=True), _StalledStream(provider, whitespace_only=True)]
             pending = iter(streams)
             retries: list[str] = []
@@ -527,7 +535,7 @@ class SlowRecognitionTests(unittest.IsolatedAsyncioTestCase):
         """收到非空白正文后切换空窗时限，记录完整里程碑且不泄露正文。"""
         from app.services.requirement_document_recognition import _recognize_part
 
-        for provider in ("anthropic", "openai"):
+        for provider in _DOC_PROVIDERS:
             streams = [_StalledStream(provider, text=_response()), _StalledStream(provider, text=_response())]
             pending = iter(streams)
             retries: list[str] = []
@@ -557,9 +565,10 @@ class SlowRecognitionTests(unittest.IsolatedAsyncioTestCase):
         raw = ("# 短文档\n" + "规则说明与限制条件。".join(f"条款{i}" for i in range(1100)) + "\n").encode("utf-8")
         request = MaterialFileRequest(kind="document", name="短文档.md", mediaType="text/markdown",
                                       data=base64.b64encode(raw).decode("ascii"))
-        stalled = _StalledStream("anthropic")
+        provider = "anthropic" if anthropic is not None else "openai"
+        stalled = _StalledStream(provider)
         seen: list[str] = []
-        original_stream = _stream_anthropic
+        original_stream = _stream_anthropic if provider == "anthropic" else _stream_openai
 
         async def stream(settings, part, session, timing=None):
             """首次调用走真实慢流触发首段正文超时，拆分后的子段和汇总立即返回。"""
@@ -568,9 +577,9 @@ class SlowRecognitionTests(unittest.IsolatedAsyncioTestCase):
                 return await original_stream(settings, part, session, timing)
             return _response(observations=f"摘要 {len(seen)}", facts=[], inferences=[])
 
-        with self._sdk_patch("anthropic", lambda: stalled), \
+        with self._sdk_patch(provider, lambda: stalled), \
              patch("app.services.requirement_document_recognition._stream_text", side_effect=stream):
-            events = await _collect_file_events(request, self._settings("anthropic", first_text=0.02, idle=0.5))
+            events = await _collect_file_events(request, self._settings(provider, first_text=0.02, idle=0.5))
         self.assertTrue(stalled.closed)
         self.assertEqual(len(seen), 4)
         self.assertLess(len(seen[1]), len(seen[0]))
@@ -588,17 +597,18 @@ class SlowRecognitionTests(unittest.IsolatedAsyncioTestCase):
         raw = ("# 小文档\n" + "规则说明。".join(f"条款{i}" for i in range(180)) + "\n").encode("utf-8")
         request = MaterialFileRequest(kind="document", name="小文档.md", mediaType="text/markdown",
                                       data=base64.b64encode(raw).decode("ascii"))
+        provider = "anthropic" if anthropic is not None else "openai"
         streams: list[_StalledStream] = []
 
         def make_stream():
             """记录每次请求生成的模拟流。"""
-            stream = _StalledStream("anthropic")
+            stream = _StalledStream(provider)
             streams.append(stream)
             return stream
 
-        with self._sdk_patch("anthropic", make_stream), \
+        with self._sdk_patch(provider, make_stream), \
              patch("app.services.requirement_document_recognition._SEGMENT_RETRY_DELAY_SECONDS", 0):
-            events = await _collect_file_events(request, self._settings("anthropic", first_text=0.015, idle=0.5))
+            events = await _collect_file_events(request, self._settings(provider, first_text=0.015, idle=0.5))
         payload = events[-1]["result"]["requirementMaterial"]
         self.assertEqual(payload["status"], "failed")
         self.assertIn("未及时返回正文", payload["error"]["message"])
@@ -621,17 +631,18 @@ class SlowRecognitionTests(unittest.IsolatedAsyncioTestCase):
         raw = ("# 慢文档\n" + "规则说明与限制条件。".join(f"条款{i}" for i in range(1100)) + "\n").encode("utf-8")
         request = MaterialFileRequest(kind="document", name="慢文档.md", mediaType="text/markdown",
                                       data=base64.b64encode(raw).decode("ascii"))
+        provider = "anthropic" if anthropic is not None else "openai"
         stalled_streams: list[_StalledStream] = []
 
         def make_stream():
             """每次请求返回一个挂起在分析阶段的流，验证子段不再二次细分。"""
-            stream = _StalledStream("anthropic")
+            stream = _StalledStream(provider)
             stalled_streams.append(stream)
             return stream
 
-        with self._sdk_patch("anthropic", make_stream), \
+        with self._sdk_patch(provider, make_stream), \
              patch("app.services.requirement_document_recognition._SEGMENT_RETRY_DELAY_SECONDS", 0):
-            events = await _collect_file_events(request, self._settings("anthropic", first_text=0.015, idle=0.5))
+            events = await _collect_file_events(request, self._settings(provider, first_text=0.015, idle=0.5))
         payload = events[-1]["result"]["requirementMaterial"]
         self.assertEqual(payload["status"], "failed")
         self.assertRegex(payload["error"]["message"], r"第 [12]/2 段识别失败.*未及时返回正文")
@@ -711,20 +722,24 @@ class SlowRecognitionTests(unittest.IsolatedAsyncioTestCase):
             openai_calls.append(kwargs)
             return _OpenAIStream()
 
-        anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=fake_anthropic))
         openai_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_openai)))
-        with patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client), \
-             patch("app.services.requirement_document_recognition.openai.AsyncOpenAI", return_value=openai_client):
+        with patch("app.services.requirement_document_recognition.openai.AsyncOpenAI", return_value=openai_client):
             with patch.dict("os.environ", {"MODEL_DISABLE_THINKING": "true"}):
-                await _stream_anthropic(self._settings("anthropic"), self.entry, "a-on")
                 await _stream_openai(self._settings("openai"), self.entry, "o-on")
             with patch.dict("os.environ", {"MODEL_DISABLE_THINKING": "false"}):
-                await _stream_anthropic(self._settings("anthropic"), self.entry, "a-off")
                 await _stream_openai(self._settings("openai"), self.entry, "o-off")
-        self.assertEqual(anthropic_calls[0]["extra_body"], {"thinking": {"type": "disabled"}})
         self.assertEqual(openai_calls[0]["extra_body"], {"thinking": {"type": "disabled"}})
-        self.assertNotIn("extra_body", anthropic_calls[1])
         self.assertNotIn("extra_body", openai_calls[1])
+
+        if anthropic is not None:
+            anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=fake_anthropic))
+            with patch("app.services.requirement_document_recognition.anthropic.AsyncAnthropic", return_value=anthropic_client):
+                with patch.dict("os.environ", {"MODEL_DISABLE_THINKING": "true"}):
+                    await _stream_anthropic(self._settings("anthropic"), self.entry, "a-on")
+                with patch.dict("os.environ", {"MODEL_DISABLE_THINKING": "false"}):
+                    await _stream_anthropic(self._settings("anthropic"), self.entry, "a-off")
+            self.assertEqual(anthropic_calls[0]["extra_body"], {"thinking": {"type": "disabled"}})
+            self.assertNotIn("extra_body", anthropic_calls[1])
 
     async def test_failed_segment_cancels_other_in_flight_request(self):
         """任一分段最终失败后立即取消另一在途分段，不进入汇总。"""

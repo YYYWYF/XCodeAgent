@@ -11,11 +11,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import anthropic
 import httpx
 import openai
 
+from app.compat.provider_compat import optional_anthropic
 from app.config import Settings
+
+anthropic = optional_anthropic()
 from app.protocols.requirement_materials import build_requirement_material_stream
 from app.services.requirement_material_merge import (
     RequirementMaterialMergeError,
@@ -187,15 +189,16 @@ class RequirementMaterialMergeTests(unittest.IsolatedAsyncioTestCase):
         settings = replace(
             self.settings, material_model_timeout_seconds=12.5, material_model_total_timeout_seconds=34.5,
         )
-        anthropic_stream = _AnthropicStream()
-        anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: anthropic_stream))
-        with patch("app.services.requirement_material_merge.anthropic.Timeout", wraps=anthropic.Timeout) as timeout, \
-             patch("app.services.requirement_material_merge.anthropic.AsyncAnthropic", return_value=anthropic_client):
-            text = await _stream_merge_text(
-                replace(settings, model_provider="anthropic"), "content", "anthropic-test",
-            )
-        timeout.assert_called_once_with(12.5, connect=8.0)
-        self.assertEqual(text, _POLISHED)
+        if anthropic is not None:
+            anthropic_stream = _AnthropicStream()
+            anthropic_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_kwargs: anthropic_stream))
+            with patch("app.services.requirement_material_merge.anthropic.Timeout", wraps=anthropic.Timeout) as timeout, \
+                 patch("app.services.requirement_material_merge.anthropic.AsyncAnthropic", return_value=anthropic_client):
+                text = await _stream_merge_text(
+                    replace(settings, model_provider="anthropic"), "content", "anthropic-test",
+                )
+            timeout.assert_called_once_with(12.5, connect=8.0)
+            self.assertEqual(text, _POLISHED)
 
         openai_stream = _OpenAIStream()
         openai_client = SimpleNamespace(chat=SimpleNamespace(
@@ -207,14 +210,15 @@ class RequirementMaterialMergeTests(unittest.IsolatedAsyncioTestCase):
         timeout.assert_called_once_with(12.5, connect=8.0)
         self.assertEqual(text, _POLISHED)
 
-        truncated_client = SimpleNamespace(messages=SimpleNamespace(
-            stream=lambda **_kwargs: _AnthropicStream(stop_reason="max_tokens"),
-        ))
-        with patch("app.services.requirement_material_merge.anthropic.AsyncAnthropic", return_value=truncated_client), \
-             self.assertRaisesRegex(RequirementMaterialMergeError, "输出预算"):
-            await _stream_merge_text(
-                replace(settings, model_provider="anthropic"), "content", "anthropic-length",
-            )
+        if anthropic is not None:
+            truncated_client = SimpleNamespace(messages=SimpleNamespace(
+                stream=lambda **_kwargs: _AnthropicStream(stop_reason="max_tokens"),
+            ))
+            with patch("app.services.requirement_material_merge.anthropic.AsyncAnthropic", return_value=truncated_client), \
+                 self.assertRaisesRegex(RequirementMaterialMergeError, "输出预算"):
+                await _stream_merge_text(
+                    replace(settings, model_provider="anthropic"), "content", "anthropic-length",
+                )
 
     async def test_merge_uses_complete_ag_ui_lifecycle(self) -> None:
         """合并动作沿材料端点返回标准开始、自然正文和结束事件。"""

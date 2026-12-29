@@ -3,13 +3,13 @@
 from typing import Any
 from uuid import uuid4
 
-from langchain_anthropic import ChatAnthropic
 from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import ensure_config
 from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 
 from app.agents.opencode_stream_fallback import nonstream_fallback
+from app.compat.provider_compat import optional_chat_anthropic
 
 
 class _OpenCodeGoHeaders:
@@ -87,7 +87,11 @@ class OpenCodeGoChatOpenAI(_OpenCodeGoHeaders, ChatOpenAI):
     _standalone_session_id: str = PrivateAttr(default_factory=lambda: str(uuid4()))
 
 
-class OpenCodeGoChatAnthropic(_OpenCodeGoHeaders, ChatAnthropic):
-    """支持 OpenCode Go 会话请求头的 Anthropic 协议模型。"""
+_ChatAnthropic = optional_chat_anthropic()
+if _ChatAnthropic is not None:
+    class OpenCodeGoChatAnthropic(_OpenCodeGoHeaders, _ChatAnthropic):
+        """支持 OpenCode Go 会话请求头的 Anthropic 协议模型。"""
 
-    _standalone_session_id: str = PrivateAttr(default_factory=lambda: str(uuid4()))
+        _standalone_session_id: str = PrivateAttr(default_factory=lambda: str(uuid4()))
+else:
+    OpenCodeGoChatAnthropic: Any = None

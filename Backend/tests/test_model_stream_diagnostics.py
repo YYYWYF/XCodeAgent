@@ -433,6 +433,9 @@ def test_anthropic_native_sdk_events_and_cache(journal, asynchronous):
 
     from app.agents.direct_model_observation import ObservedChatAnthropic
 
+    if ObservedChatAnthropic is None:
+        pytest.skip("当前环境未安装 Anthropic SDK")
+
     def respond(request):
         """发送真实 Messages SSE 形状，包含独立签名帧及工具参数。"""
         assert json.loads(request.content)["stream"]

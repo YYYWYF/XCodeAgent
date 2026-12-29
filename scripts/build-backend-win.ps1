@@ -72,6 +72,16 @@ try {
     throw "Failed to install backend build requirements."
   }
 
+  # deepagents 传递依赖会拉入 langchain-anthropic 与 anthropic；打包前强制移除以确保产物不含该依赖。
+  & $PythonCommand @PythonCommandArgs -m pip uninstall -y anthropic langchain-anthropic
+  if ($LASTEXITCODE -ne 0) {
+    throw "Failed to uninstall excluded anthropic packages before PyInstaller."
+  }
+  & $PythonCommand @PythonCommandArgs -c "import importlib.metadata as metadata, sys; forbidden = {'anthropic', 'langchain-anthropic'}; sys.exit(1 if any((item.metadata['Name'] or '').lower() in forbidden for item in metadata.distributions()) else 0)"
+  if ($LASTEXITCODE -ne 0) {
+    throw "Forbidden anthropic packages are still installed in the build Python environment."
+  }
+
   & $PythonCommand @PythonCommandArgs -m PyInstaller --noconfirm --clean $SpecFile
   if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller failed to build devagentstudio-backend.exe."

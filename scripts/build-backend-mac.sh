@@ -51,6 +51,12 @@ TARGET_EXECUTABLE="$TARGET_DIR/devagentstudio-backend"
 
 cd "$BACKEND_ROOT"
 "$PYTHON_BIN" -m pip install -r requirements-build.txt
+# deepagents 传递依赖会拉入 langchain-anthropic 与 anthropic；打包产物仅保留非 Anthropic 运行时。
+"$PYTHON_BIN" -m pip uninstall -y anthropic langchain-anthropic
+if "$PYTHON_BIN" -c 'import importlib.metadata as metadata, sys; forbidden = {"anthropic", "langchain-anthropic"}; sys.exit(0 if any((item.metadata["Name"] or "").lower() in forbidden for item in metadata.distributions()) else 1)'; then
+  echo "Forbidden anthropic packages are still installed in the build Python environment." >&2
+  exit 1
+fi
 "$PYTHON_BIN" -m PyInstaller --noconfirm --clean "$SPEC_FILE"
 
 if [ ! -d "$DIST_DIR" ]; then

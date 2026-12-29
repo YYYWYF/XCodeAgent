@@ -15,7 +15,6 @@ from time import monotonic
 from typing import Annotated, Any, Awaitable, Callable, Literal, TypeVar
 from uuid import uuid4
 
-import anthropic
 import httpx
 import httpx2
 import openai
@@ -23,7 +22,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from app.agents.model_business_context import current_model_action_run_id
 from app.agents.model_factory import thinking_disabled_kwargs
+from app.compat.provider_compat import (
+    AnthropicSdkUnavailableError,
+    optional_anthropic,
+    optional_anthropic_exceptions,
+    require_anthropic,
+)
 from app.config import Settings
+
+anthropic = optional_anthropic()
 from app.observability.model_request_observation import safe_tool_id
 from app.observability.model_stream_diagnostics import REASONING_KEYS
 from app.services.material_live_stream import emit_material_live_chunk, material_live_section
@@ -65,7 +72,12 @@ _LOCATOR = re.compile(r"(段落|表格|行|列)\s*(\d{1,8})(?!\d)")
 _SOURCE_RECORD = re.compile(r"(?m)^(?:\[表格 \d+\]\[行 \d+\]\[列 \d+\]|\[(?:行|段落) \d+\])")
 _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 _VQA_SUFFIXES = {".pdf": "pdf", ".docx": "docx", ".pptx": "pptx"}
-_CONNECTION_ERRORS = (httpx.TransportError, httpx2.TransportError, openai.APIConnectionError, anthropic.APIConnectionError)
+_CONNECTION_ERRORS = (
+    httpx.TransportError,
+    httpx2.TransportError,
+    openai.APIConnectionError,
+    *optional_anthropic_exceptions("APIConnectionError"),
+)
 _LogText = Annotated[str, Field(min_length=1, max_length=2000)]
 _T = TypeVar("_T")
 _U = TypeVar("_U")
@@ -276,15 +288,16 @@ async def _stream_anthropic(
     headers = dict(settings.model_custom_headers)
     if settings.model_opencode_go_headers_enabled:
         headers.update({"User-Agent": "devagentstudio/0.1", "x-opencode-session": session_id})
-    timeout = anthropic.Timeout(settings.material_model_timeout_seconds, connect=10.0)
+    sdk = anthropic if anthropic is not None else require_anthropic()
+    timeout = sdk.Timeout(settings.material_model_timeout_seconds, connect=10.0)
     transport_options = {}
     if not settings.model_trust_env:
         transport_options["transport"] = httpx2.AsyncHTTPTransport(trust_env=False)
     collector = _TextCollector()
-    async with anthropic.DefaultAsyncHttpxClient(
+    async with sdk.DefaultAsyncHttpxClient(
         timeout=timeout, trust_env=settings.model_trust_env, follow_redirects=False, **transport_options,
     ) as http:
-        client = anthropic.AsyncAnthropic(
+        client = sdk.AsyncAnthropic(
             base_url=settings.model_base_url, api_key=settings.model_api_key, max_retries=0,
             default_headers={"anthropic-version": settings.anthropic_api_version, **headers},
             http_client=http, timeout=timeout,
@@ -475,6 +488,8 @@ def _public_entry(entry: ParsedMaterial, result: _RecognitionResult) -> dict[str
 
 def _failure(error: Exception, timing: _StreamTiming) -> tuple[str, bool, str]:
     """区分连接、正文、传输读取和状态码，只返回安全分类及是否允许补试。"""
+    if isinstance(error, AnthropicSdkUnavailableError):
+        return "sdk_unavailable", False, str(error)
     if isinstance(error, MaterialSubagentError):
         return error.category, error.retryable, str(error)
     if isinstance(error, ModelTransmitError):
@@ -489,7 +504,8 @@ def _failure(error: Exception, timing: _StreamTiming) -> tuple[str, bool, str]:
     if any(isinstance(item, (httpx.ConnectTimeout, httpx2.ConnectTimeout, httpx.PoolTimeout, httpx2.PoolTimeout))
            for item in causes):
         return "connect_timeout", True, "连接材料识别服务超时，请检查网络后重试。"
-    if isinstance(error, (httpx.TimeoutException, httpx2.TimeoutException, openai.APITimeoutError, anthropic.APITimeoutError)):
+    if isinstance(error, (httpx.TimeoutException, httpx2.TimeoutException, openai.APITimeoutError,
+                          *optional_anthropic_exceptions("APITimeoutError"))):
         return "read_timeout", True, "材料识别服务响应超时，请稍后重试。"
     if isinstance(error, (*_CONNECTION_ERRORS, _IncompleteStreamError)):
         if timing.connected is not None or isinstance(error, _IncompleteStreamError):

@@ -3,14 +3,17 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-import anthropic
 import httpx
 import openai
 from langchain_core.messages import AIMessageChunk
 
 from app.agents.messages import optional_last_agent_text
+from app.compat.provider_compat import optional_anthropic_exceptions
 from app.services.model_transmit_client import ModelTransmitError
 from app.services.run_workers import is_run_cancelled_error
+
+_ANTHROPIC_TIMEOUT_ERRORS = optional_anthropic_exceptions("APITimeoutError")
+_ANTHROPIC_API_ERRORS = optional_anthropic_exceptions("APIError")
 
 
 @dataclass
@@ -64,14 +67,14 @@ def model_exception_result(exc: Exception) -> AgentInvocationResult | None:
     """仅识别模型 SDK 类型及转发稳定错误码；取消和非模型异常继续传播。"""
     if is_run_cancelled_error(exc):
         return None
-    if isinstance(exc, (openai.APITimeoutError, anthropic.APITimeoutError)):
+    if isinstance(exc, (openai.APITimeoutError, *_ANTHROPIC_TIMEOUT_ERRORS)):
         return AgentInvocationResult(invocation_error="model_timeout")
     if isinstance(exc, ModelTransmitError):
         category = "model_timeout" if exc.code == "UPSTREAM_TIMEOUT" or isinstance(
             exc.__cause__, httpx.TimeoutException
         ) else "model_invocation_error"
         return AgentInvocationResult(invocation_error=category)
-    if isinstance(exc, (openai.APIError, anthropic.APIError)):
+    if isinstance(exc, (openai.APIError, *_ANTHROPIC_API_ERRORS)):
         return AgentInvocationResult(invocation_error="model_invocation_error")
     return None
 

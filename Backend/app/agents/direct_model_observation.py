@@ -8,10 +8,10 @@ from uuid import uuid4
 import httpx
 
 from langchain_core.runnables.config import ensure_config
-from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 
 from app.agents.model_request_headers import OpenCodeGoChatAnthropic, OpenCodeGoChatOpenAI
+from app.compat.provider_compat import optional_chat_anthropic
 from app.observability.model_usage_callback import BuildModelUsageCallback
 
 _active = ContextVar("direct_model_observation", default=None)
@@ -256,9 +256,13 @@ class ObservedOpenCodeGoChatOpenAI(OpenCodeGoChatOpenAI, ObservedChatOpenAI):
     """继承原 OpenCodeGo 请求头透传。"""
 
 
-class ObservedChatAnthropic(_AnthropicObservation, ChatAnthropic):
-    """直连 Anthropic 的可选原始流观测。"""
+_ChatAnthropic = optional_chat_anthropic()
+if _ChatAnthropic is not None and OpenCodeGoChatAnthropic is not None:
+    class ObservedChatAnthropic(_AnthropicObservation, _ChatAnthropic):
+        """直连 Anthropic 的可选原始流观测。"""
 
-
-class ObservedOpenCodeGoChatAnthropic(OpenCodeGoChatAnthropic, ObservedChatAnthropic):
-    """继承原 Anthropic OpenCodeGo 请求头透传。"""
+    class ObservedOpenCodeGoChatAnthropic(OpenCodeGoChatAnthropic, ObservedChatAnthropic):
+        """继承原 Anthropic OpenCodeGo 请求头透传。"""
+else:
+    ObservedChatAnthropic = None
+    ObservedOpenCodeGoChatAnthropic = None

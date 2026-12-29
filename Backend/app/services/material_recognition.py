@@ -13,14 +13,21 @@ from io import BytesIO
 from typing import Any, Awaitable, Callable, Literal
 from uuid import uuid4
 
-import anthropic
 import httpx
 import httpx2
 import openai
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.compat.provider_compat import (
+    AnthropicSdkUnavailableError,
+    optional_anthropic,
+    optional_anthropic_exceptions,
+    require_anthropic,
+)
 from app.config import Settings
+
+anthropic = optional_anthropic()
 from app.observability.model_stream_diagnostics import REASONING_KEYS
 from app.services.material_live_stream import (
     flush_material_live_stream,
@@ -207,11 +214,12 @@ async def _stream_text(
         parts.append(text)
 
     if settings.model_provider == "anthropic":
-        timeout = anthropic.Timeout(settings.material_model_timeout_seconds, connect=10.0)
+        sdk = anthropic if anthropic is not None else require_anthropic()
+        timeout = sdk.Timeout(settings.material_model_timeout_seconds, connect=10.0)
         options = {} if settings.model_trust_env else {"transport": httpx2.AsyncHTTPTransport(trust_env=False)}
-        async with anthropic.DefaultAsyncHttpxClient(timeout=timeout, trust_env=settings.model_trust_env,
-                                                     follow_redirects=False, **options) as http:
-            client = anthropic.AsyncAnthropic(base_url=settings.model_base_url, api_key=settings.model_api_key,
+        async with sdk.DefaultAsyncHttpxClient(timeout=timeout, trust_env=settings.model_trust_env,
+                                               follow_redirects=False, **options) as http:
+            client = sdk.AsyncAnthropic(base_url=settings.model_base_url, api_key=settings.model_api_key,
                 max_retries=0, default_headers={"anthropic-version": settings.anthropic_api_version, **headers},
                 http_client=http, timeout=timeout)
             content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
@@ -309,6 +317,8 @@ def _parse_result(text: str) -> RequirementImageEvidence:
 
 def _failure(error: Exception) -> tuple[bool, str]:
     """只重试连接、流式超时和常见瞬态状态。"""
+    if isinstance(error, AnthropicSdkUnavailableError):
+        return False, str(error)
     if isinstance(error, MaterialSubagentError):
         return error.retryable, str(error)
     if isinstance(error, ModelTransmitError):
@@ -316,7 +326,7 @@ def _failure(error: Exception) -> tuple[bool, str]:
             return True, "图片识别服务暂时不可用，请稍后重试。"
         return False, "图片识别服务返回异常，请检查模型服务配置。"
     if isinstance(error, (TimeoutError, httpx.TransportError, httpx2.TransportError,
-                          openai.APIConnectionError, anthropic.APIConnectionError)):
+                          openai.APIConnectionError, *optional_anthropic_exceptions("APIConnectionError"))):
         return True, "图片识别服务响应超时或连接中断，请稍后重试；若持续出现，请检查材料模型服务。"
     status = getattr(error, "status_code", None)
     if status in _RETRYABLE_STATUS:
