@@ -1518,6 +1518,9 @@ def generate_page_react_code(
     bonus_repairs_used = 0
     max_bonus_repairs = 3
     prev_boundary_weight = _boundary_error_weight(err, pure_only=False) if not ok else None
+    prev_had_non_boundary = (
+        not ok and prev_boundary_weight is not None and _boundary_error_weight(err) is None
+    )
     while not ok and attempt <= repair_limit:
         # 截断优先续写：代码有实质内容但缺 export default，说明模型在 token
         # 耗尽前一直在正常写代码，只是没写完。此时整页 repair 会丢弃已写好的
@@ -1670,13 +1673,33 @@ def generate_page_react_code(
                 logger.info("ui_design_patch_fallback_full page_id=%s", page_id)
             else:
                 current_weight = _boundary_error_weight(err)
+                current_weight_any = _boundary_error_weight(err, pure_only=False)
+                # 以下三种明显收敛情形均放行快速补丁收尾（总次数仍受 max_bonus_repairs=3 严控）：
+                # 1) 纯边界错误缺口严格缩小；
+                # 2) 局部补丁显著压低边界缺口但带出少量闭合标签/语法问题（下一轮几秒内可顺手修齐）；
+                # 3) 上轮夹杂语法/AST 问题、本轮已清零语法问题且边界缺口未反弹。
+                converged_pure = (
+                    prev_boundary_weight is not None
+                    and current_weight is not None
+                    and 0 < current_weight < prev_boundary_weight
+                )
+                converged_patch_with_syntax = (
+                    repair_mode == "patch"
+                    and prev_boundary_weight is not None
+                    and current_weight_any is not None
+                    and 0 < current_weight_any < prev_boundary_weight
+                )
+                cleared_non_boundary = (
+                    prev_had_non_boundary
+                    and prev_boundary_weight is not None
+                    and current_weight is not None
+                    and 0 < current_weight <= prev_boundary_weight
+                )
                 if (
                     attempt > repair_limit
                     and max_retries >= 1
                     and bonus_repairs_used < max_bonus_repairs
-                    and prev_boundary_weight is not None
-                    and current_weight is not None
-                    and 0 < current_weight < prev_boundary_weight
+                    and (converged_pure or converged_patch_with_syntax or cleared_non_boundary)
                 ):
                     bonus_repairs_used += 1
                     repair_limit += 1
@@ -1686,9 +1709,12 @@ def generate_page_react_code(
                         bonus_repairs_used,
                         max_bonus_repairs,
                         prev_boundary_weight,
-                        current_weight,
+                        current_weight if current_weight is not None else current_weight_any,
                     )
             prev_boundary_weight = _boundary_error_weight(err, pure_only=False)
+            prev_had_non_boundary = (
+                prev_boundary_weight is not None and _boundary_error_weight(err) is None
+            )
 
     if not ok:
         # 全部重试仍失败：抛出，由节点标记 generation_failed，不写白屏代码。

@@ -387,6 +387,10 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
     duplicate_binding_locations: list[str] = []
     # 祖先栈：(tag_name, has_information_item_id, has_preview_only, is_form_field_wrapper, has_action_id)
     ancestor_stack: list[tuple[str, bool, bool, bool, bool]] = []
+    # 延迟判定的 <Upload> 容器：[ancestor_depth, locator, satisfied_by_child]。
+    # antd 的 <Upload> 通常仅作为触发器容器包裹 <Button data-action-id="...">；
+    # 若子元素已声明绑定，闭合时不再误报外层 <Upload> 为未归属控件。
+    pending_upload_wrappers: list[list[Any]] = []
     # 预提取 .map() 数据源里的产品 id 字面量：模型用 ``cards.map((m) =>
     # <Tag data-information-item-id={m.itemId}>)`` 渲染多个 ProductPlan 项时，
     # id 仍以字面量存在于数组定义，可静态解析后与 expected 精确匹配。
@@ -398,6 +402,12 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
             for i in range(len(ancestor_stack) - 1, -1, -1):
                 if ancestor_stack[i][0] == tag:
                     del ancestor_stack[i:]
+                    while pending_upload_wrappers and pending_upload_wrappers[-1][0] >= i:
+                        _depth, locator, satisfied = pending_upload_wrappers.pop()
+                        if not satisfied:
+                            unowned_interactions.append("Upload")
+                            if len(unowned_interaction_locations) < 12:
+                                unowned_interaction_locations.append(locator)
                     break
             continue
         action_id = _attribute(attrs, "data-action-id")
@@ -476,6 +486,12 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
             (ancestor_has_form_field or ancestor_has_action) and tag in _FORM_ENTRY_TAGS
         )
         if (
+            pending_upload_wrappers
+            and (action_id or information_item_id or preview_only or action_dynamic or item_dynamic)
+        ):
+            for wrapper in pending_upload_wrappers:
+                wrapper[2] = True
+        if (
             interactive
             and not action_id
             and not information_item_id
@@ -485,9 +501,12 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
             and not item_dynamic
             and not form_entry_exempt
         ):
-            unowned_interactions.append(tag)
-            if len(unowned_interaction_locations) < 12:
-                unowned_interaction_locations.append(_format_unowned_locator(tag, attrs, line_no))
+            if tag == "Upload" and not self_closing:
+                pending_upload_wrappers.append([len(ancestor_stack), _format_unowned_locator(tag, attrs, line_no), False])
+            else:
+                unowned_interactions.append(tag)
+                if len(unowned_interaction_locations) < 12:
+                    unowned_interaction_locations.append(_format_unowned_locator(tag, attrs, line_no))
         if (
             tag in _BUSINESS_DISPLAY_TAGS
             and not decorative
@@ -508,6 +527,11 @@ def inspect_ui_code_bindings(code: str) -> dict[str, Any]:
             ancestor_stack.append(
                 (tag, has_item, preview_only, tag in _FORM_FIELD_WRAPPER_TAGS, has_action)
             )
+    for _depth, locator, satisfied in pending_upload_wrappers:
+        if not satisfied:
+            unowned_interactions.append("Upload")
+            if len(unowned_interaction_locations) < 12:
+                unowned_interaction_locations.append(locator)
 
     # 补充扫描对象字面量里的 data-* 字符串键值：pro-components 的 submitter/
     # resetButtonProps/submitButtonProps 等配置以对象字面量形式传入（如

@@ -286,6 +286,119 @@ class UiDesignRetryInstructionTests(unittest.TestCase):
         self.assertEqual(entry["status"], "confirmed")
         self.assertEqual(gen.call_args.kwargs.get("instruction"), "双击任务条弹出编辑弹窗")
 
+    def test_upload_wrapper_is_satisfied_by_bound_child_button_and_flags_unbound_upload(self) -> None:
+        """<Upload> 内嵌已绑定触发按钮时不误报外层未归属，未绑定子按钮或自闭合 Upload 仍应拦截。"""
+
+        from app.services.ui_design_manifest import inspect_ui_code_bindings
+
+        bound_upload = (
+            "import React from 'react';\n"
+            "import { Upload, Button } from 'antd';\n"
+            "const P = () => (\n"
+            "  <Upload beforeUpload={() => false} showUploadList={false}>\n"
+            "    <Button data-action-id=\"import_json\" data-control-id=\"import_json-btn\">导入</Button>\n"
+            "  </Upload>\n"
+            ");\nexport default P;\n"
+        )
+        res_bound = inspect_ui_code_bindings(bound_upload)
+        self.assertEqual(res_bound["unowned_interactions"], [])
+        self.assertIn("import_json", res_bound["actions"])
+
+        unbound_upload = (
+            "import React from 'react';\n"
+            "import { Upload, Button } from 'antd';\n"
+            "const P = () => (<Upload><Button>未绑定</Button></Upload>);\n"
+            "export default P;\n"
+        )
+        res_unbound = inspect_ui_code_bindings(unbound_upload)
+        self.assertEqual(res_unbound["unowned_interactions"], ["Button", "Upload"])
+
+        self_closing_upload = (
+            "import React from 'react';\n"
+            "import { Upload } from 'antd';\n"
+            "const P = () => <Upload />;\n"
+            "export default P;\n"
+        )
+        self.assertEqual(inspect_ui_code_bindings(self_closing_upload)["unowned_interactions"], ["Upload"])
+
+    def test_extract_error_line_snippets_supports_esbuild_and_ast_line_formats(self) -> None:
+        """补丁切片提取应同时识别 L<行号> 边界/AST 报错与 esbuild <stdin>:<行号>:<列号>: 报错。"""
+
+        from app.services.ui_design_patch_repair import extract_error_line_snippets
+
+        code = "\n".join(f"const line_{idx} = {idx};" for idx in range(1, 30))
+        snippets = extract_error_line_snippets(
+            code,
+            [
+                "L5 引用了未声明的变量或标识 `visibleDemands`",
+                "<stdin>:22:0: ERROR: Unexpected end of file before a closing \"div\" tag",
+            ],
+        )
+        self.assertIn("const line_5 = 5;", snippets)
+        self.assertIn("const line_22 = 22;", snippets)
+
+    def test_patch_repair_with_converged_boundary_and_minor_syntax_gets_bonus_round(self) -> None:
+        """局部补丁大幅压低边界缺口但带出轻量闭合标签语法错时，应放行快速补丁收尾轮次并最终收敛。"""
+
+        from types import SimpleNamespace
+        from app.services.ui_design_generator import generate_page_react_code
+
+        page = {
+            "pageId": "board",
+            "name": "排期台",
+            "information_items": [],
+            "actions": [
+                {"actionId": "a1", "label": "操作1"},
+                {"actionId": "a2", "label": "操作2"},
+                {"actionId": "a3", "label": "操作3"},
+            ],
+        }
+        draft = (
+            "import React from 'react';\n"
+            "import { Button } from 'antd';\n"
+            "const Board = () => <div><Button data-action-id=\"a1\" data-control-id=\"a1-c\">1</Button></div>;\n"
+            "export default Board;\n"
+        )
+        patch1 = json.dumps({
+            "edits": [{
+                "old_string": "<div><Button data-action-id=\"a1\" data-control-id=\"a1-c\">1</Button></div>",
+                "new_string": "<div><div><Button data-action-id=\"a1\" data-control-id=\"a1-c\">1</Button><Button data-action-id=\"a2\" data-control-id=\"a2-c\">2</Button></div>",
+            }]
+        })
+        patch2 = json.dumps({
+            "edits": [{
+                "old_string": "<div><div><Button data-action-id=\"a1\" data-control-id=\"a1-c\">1</Button><Button data-action-id=\"a2\" data-control-id=\"a2-c\">2</Button></div>",
+                "new_string": "<div><Button data-action-id=\"a1\" data-control-id=\"a1-c\">1</Button><Button data-action-id=\"a2\" data-control-id=\"a2-c\">2</Button><Button data-action-id=\"a3\" data-control-id=\"a3-c\">3</Button></div>",
+            }]
+        })
+        responses = iter([
+            SimpleNamespace(content=draft),
+            SimpleNamespace(content=patch1),
+            SimpleNamespace(content=patch2),
+        ])
+        validation_results = iter([
+            (
+                False,
+                "UI 设计稿越过或遗漏了 ProductPlan 产品事实边界：\n"
+                "- 业务操作标记必须与 ProductPlan actions 完全一致（缺少：['a2', 'a3']；越界：无）。\n"
+                "- 以下 action 缺少静态 data-control-id：a2, a3。",
+            ),
+            (
+                False,
+                "UI 设计稿越过或遗漏了 ProductPlan 产品事实边界：\n"
+                "- 业务操作标记必须与 ProductPlan actions 完全一致（缺少：['a3']；越界：无）。\n"
+                "- 以下 action 缺少静态 data-control-id：a3。\n\n"
+                "Transform failed with 1 error:\n<stdin>:3:0: ERROR: Unexpected end of file before a closing \"div\" tag",
+            ),
+            (True, ""),
+        ])
+        with patch("app.services.ui_design_generator._create_ui_design_model", return_value=object()), \
+             patch("app.services.ui_design_generator._invoke_ui_design_model", side_effect=lambda *_a, **_kw: next(responses)), \
+             patch("app.services.ui_design_generator.validate_page_code", side_effect=lambda *_a, **_kw: next(validation_results)), \
+             patch("app.services.ui_design_generator.Settings.from_env", return_value=SimpleNamespace(ui_design_max_retries=1, material_model_transport="direct")):
+            final_code = generate_page_react_code(page, "Board")
+        self.assertIn('data-action-id="a3"', final_code)
+
 
 if __name__ == "__main__":
     unittest.main()

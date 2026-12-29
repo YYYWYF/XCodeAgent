@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.utils.model_output import extract_json_root_object_with_repair
 
 logger = logging.getLogger(__name__)
-_LINE_LOCATOR_RE = re.compile(r"\bL(\d{1,6})\s+<")
+# 同时匹配边界/AST 报错的 `L123 ` 与 esbuild 报错的 `<stdin>:123:0:`，精准展开上下文切片。
+_LINE_LOCATOR_RE = re.compile(r"(?:\bL(\d{1,6})(?=\s)|<stdin>:(\d{1,6}):\d+:)")
 _MAX_EDITS_PER_BATCH = 64
 _CONTEXT_RADIUS = 6
 _MAX_FULL_CODE_CHARS_IN_PATCH_PROMPT = 110_000
@@ -69,7 +70,7 @@ def extract_error_line_snippets(code: str, errors: list[str], *, max_windows: in
     """把报错中提到的 `L<行号>` 展开成带上下文的源码切片，便于模型精确复制 old_string。"""
 
     joined = "\n".join(errors)
-    raw_lines = sorted({int(num) for num in _LINE_LOCATOR_RE.findall(joined)})
+    raw_lines = sorted({int(match.group(1) or match.group(2)) for match in _LINE_LOCATOR_RE.finditer(joined)})
     if not raw_lines:
         return ""
     lines = _normalize_newlines(code).splitlines()
@@ -132,7 +133,8 @@ def build_patch_repair_prompt(
         "- Return raw JSON ONLY (no markdown fences, no commentary, no thinking preamble).\n"
         "- Each `old_string` MUST match the CURRENT CODE verbatim and uniquely (include 1-3 surrounding lines if needed for uniqueness).\n"
         "- Keep every already-valid part of the file untouched; ONLY add missing imports/bindings, fix reported syntax/import issues, or annotate reported unowned controls.\n"
-        "- For missing `data-information-item-id` / `data-action-id` items, attach static `data-information-item-id=\"...\"` / `data-action-id=\"...\"` + `data-control-id=\"...\"` (and `data-ui-effect=\"...\"` for interface actions) onto the matching visible element or section in the page. NEVER repeat `data-action-id` or `data-information-item-id` twice on the SAME JSX tag — nest separate parent/child `<div>` or `<span>` elements when one widget handles multiple actions (e.g. click + double-click) or multiple info items.\n"
+        "- For missing `data-information-item-id` / `data-action-id` items, attach static `data-information-item-id=\"...\"` / `data-action-id=\"...\"` + `data-control-id=\"...\"` (and `data-ui-effect=\"...\"` for interface actions) onto the matching visible element or section in the page. NEVER repeat `data-action-id` or `data-information-item-id` twice on the SAME JSX tag — nest separate parent/child `<div>` or `<span>` elements when one widget handles multiple actions (e.g. click + double-click + hover) or multiple info items.\n"
+        "- EVERY edit MUST keep JSX opening and closing tags strictly balanced: NEVER add an opening `<div ...>` in one edit without its matching closing `</div>` in the same edit (or a paired edit at the exact matching closing tag). When adding a second `data-action-id` (such as a `hover_*` action) or `data-information-item-id` to an existing widget, prefer placing it on an existing inner child `<div>`/`<span>` inside that widget rather than inserting an unclosed wrapper tag.\n"
         "- For reported unowned Buttons/Inputs/Selects in error/empty states, modal footers, drawer close buttons, or preview-only controls, add `data-preview-only=\"true\"` (or bind the matching declared ProductPlan ID).\n\n"
         + boundary_rules
         + "--- PAGE SUMMARY ---\n"
