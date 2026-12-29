@@ -92,7 +92,7 @@ export class AppUpdateCoordinator {
       this.update({ latestAppVersion: release.latestAppVersion })
       if (!release.appDownloadUrl) throw new Error('更新地址缺失')
       // Linux/UOS 的 .deb 不自动下载和安装：读取版本目录下的 latest-linux.yml 校验版本并解析
-      // 精确的 deb CDN 地址，展示给用户点击手动下载，等待用户选择“继续”或“退出”。
+      // 精确的 deb CDN 地址，提供点击下载入口并要求用户退出安装新版本，禁止继续使用旧版本。
       if ((this.options.platform ?? process.platform) === 'linux') {
         if (!this.options.resolveManualDownloadUrl) throw new Error('未配置 Linux 更新清单解析器')
         const downloadUrl = await this.deadline(
@@ -108,7 +108,7 @@ export class AppUpdateCoordinator {
         this.update({
           phase: 'manual-update-required',
           downloadUrl,
-          message: 'UOS 版本不支持自动更新，请点击下方链接手动下载新版安装包（.deb）后自行安装。'
+          message: 'UOS 版本不支持自动更新，请点击下载链接手动下载新版安装包（.deb）后自行安装。'
         })
         return
       }
@@ -165,12 +165,8 @@ export class AppUpdateCoordinator {
     await this.options.openExternal(this.state.downloadUrl)
   }
 
-  /** 源码运行不能替换 Electron 开发程序；Linux 人工更新提示也在此确认进入应用。 */
+  /** 源码运行不能替换 Electron 开发程序；Linux 人工更新阶段禁止继续使用旧版本。 */
   continueDevelopment(): void {
-    if (this.state.phase === 'manual-update-required') {
-      this.finish(true)
-      return
-    }
     if (!this.options.isPackaged && this.state.phase === 'downloaded') this.finish(true)
   }
 

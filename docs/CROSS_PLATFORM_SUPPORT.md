@@ -99,9 +99,11 @@ on Windows/macOS and `appDownloadUrlUOS` on Linux/UOS). Windows/macOS clients re
 The manifest version must exactly match `latestAppVersion`. A target can be higher or lower
 than the current version. On Windows/macOS, the user confirms the switch after the download completes.
 On Linux/UOS, the client reads `latest-linux.yml` from the returned version directory, verifies the
-version and `.deb` artifact metadata, and displays the exact `.deb` CDN link in the update dialog
-without auto-downloading or auto-installing; clicking the link opens it in the system browser via
-the controlled `app-update:open-download-url` IPC (`shell.openExternal`).
+version and `.deb` artifact metadata, and renders an inline clickable "下载链接" action in the update
+dialog (without displaying the raw URL) without auto-downloading or auto-installing; clicking it
+opens the validated `.deb` URL in the system browser via the controlled
+`app-update:open-download-url` IPC (`shell.openExternal`), and only the "退出" button is offered so
+older versions cannot bypass the update gate.
 Keep generated SHA-512, size and filenames intact. Windows uses NSIS EXE; macOS auto-update uses
 ZIP while DMG remains available for initial installation. The ZIP filenames must distinguish
 `arm64` and `x64`; when publishing both architectures, combine their `files` entries into the same

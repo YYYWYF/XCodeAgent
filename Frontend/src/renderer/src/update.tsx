@@ -87,27 +87,22 @@ export function UpdateApp(): JSX.Element {
       ) : manual ? (
         <section className={cx('update-confirm')} role="dialog" aria-labelledby="manual-update-title">
           <h1 id="manual-update-title">新版本需要人工更新</h1>
-          <p>{state.message}</p>
+          <p>
+            UOS 版本不支持自动更新，请点击
+            <button
+              type="button"
+              className={cx('update-download-link')}
+              onClick={() => void act('openDownloadUrl')}
+            >
+              下载链接
+            </button>
+            手动下载新版安装包（.deb）后自行安装。
+          </p>
           {state.latestAppVersion && <small>最新版本 {state.latestAppVersion}</small>}
-          {state.downloadUrl && (
-            <div className={cx('update-download-link-box')}>
-              <a
-                href={state.downloadUrl}
-                className={cx('update-download-link')}
-                onClick={(event) => {
-                  event.preventDefault()
-                  void act('openDownloadUrl')
-                }}
-              >
-                {state.downloadUrl}
-              </a>
-            </div>
-          )}
           <footer>
-            <Button type="primary" onClick={() => void act('continueDevelopment')}>
-              继续
+            <Button type="primary" onClick={() => void act('quit')}>
+              退出
             </Button>
-            <Button onClick={() => void act('quit')}>退出</Button>
           </footer>
         </section>
       ) : (

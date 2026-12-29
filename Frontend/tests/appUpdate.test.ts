@@ -397,7 +397,7 @@ test('Linux 清单解析校验版本、架构与 deb 文件安全，并保留原
   )
 })
 
-test('Linux 协调器展示精确 deb 下载链接，不自动下载安装，支持受控外部打开与继续/退出', async () => {
+test('Linux 协调器解析 deb 下载链接，不自动下载安装，支持受控外部打开且禁止继续使用旧版本', async () => {
   const opened: string[] = []
   let driverCreated = 0
   const events: string[] = []
@@ -444,8 +444,12 @@ test('Linux 协调器展示精确 deb 下载链接，不自动下载安装，支
     'https://cdn-uos.example.com/releases/1.2.0/devagentstudio-1.2.0-amd64.deb'
   ])
 
+  // Linux 人工更新阶段不能跳过更新继续进入应用，只能退出安装新版本。
   coordinator.continueDevelopment()
-  assert.equal(await coordinator.result, true)
+  assert.equal(coordinator.snapshot().phase, 'manual-update-required')
+
+  coordinator.quit()
+  assert.equal(await coordinator.result, false)
   assert.ok(events.includes('manual-update-required'))
 })
 

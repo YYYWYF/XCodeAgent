@@ -38,7 +38,7 @@ export async function runStartupUpdate(
 ): Promise<boolean> {
   const window = new BrowserWindow({
     width: 480,
-    height: process.platform === 'linux' ? 360 : 300,
+    height: 300,
     resizable: false,
     maximizable: false,
     show: false,
