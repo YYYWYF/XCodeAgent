@@ -32,8 +32,24 @@ if hash update-desktop-database 2>/dev/null; then
     update-desktop-database /usr/share/applications || true
 fi
 
+# 统一图标文件权限为全用户可读，并补充 /usr/share/pixmaps 兜底入口，兼容 UOS/Deepin 启动器查找。
+for icon_file in /usr/share/icons/hicolor/*/apps/devagentstudio.png; do
+    if [ -f "$icon_file" ]; then
+        chmod 644 "$icon_file" || true
+    fi
+done
+if [ -f '/usr/share/icons/hicolor/256x256/apps/devagentstudio.png' ] && [ -d '/usr/share/pixmaps' ]; then
+    ln -sf '/usr/share/icons/hicolor/256x256/apps/devagentstudio.png' '/usr/share/pixmaps/devagentstudio.png' || true
+fi
+
 # 刷新图标主题缓存，否则 UOS/Deepin 应用菜单可能不显示新安装的图标。
 if hash gtk-update-icon-cache 2>/dev/null; then
-    gtk-update-icon-cache -f /usr/share/icons/hicolor || true
-    gtk-update-icon-cache -f /usr/share/icons/deepin || true
+    for theme_dir in /usr/share/icons/hicolor /usr/share/icons/bloom /usr/share/icons/bloom-classic /usr/share/icons/bloom-dark /usr/share/icons/deepin; do
+        if [ -d "$theme_dir" ]; then
+            gtk-update-icon-cache -q -t -f "$theme_dir" || true
+        fi
+    done
+fi
+if hash update-icon-caches 2>/dev/null; then
+    update-icon-caches /usr/share/icons/hicolor || true
 fi

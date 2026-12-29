@@ -62,7 +62,9 @@ linux:
   vendor: DevAgent Studio
   category: Utility
   synopsis: DevAgent Studio
-  icon: build/icon.png
+  # Linux/UOS 桌面入口只索引 hicolor 标准尺寸目录；单张 1254x1254 PNG 会被打进未被 index.theme
+  # 收录的 hicolor/1254x1254/apps/ 导致开始菜单无图标，改用多尺寸标准 PNG 目录。
+  icon: build/icons
   desktop:
     # 安装目录改为无空格 /opt/DevAgentStudio 后，桌面入口显示名仍保留原产品名。
     Name: DevAgent Studio
@@ -79,6 +81,7 @@ deb:
   artifactName: devagentstudio-${version}-${arch}.${ext}
   packageName: devagentstudio
   afterInstall: build/deb-after-install.sh
+  afterRemove: build/deb-after-remove.sh
 npmRebuild: false
 # 各环境使用独立 CDN，固定清单名以匹配客户端的 latest 更新通道。
 detectUpdateChannel: false
