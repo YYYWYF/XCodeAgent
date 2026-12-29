@@ -4,7 +4,12 @@ import { useState, type ReactElement } from 'react'
 import { act, create, type ReactTestRenderer, type ReactTestInstance } from 'react-test-renderer'
 import { Form, Popover, Tooltip, type FormInstance } from 'antd'
 import RequirementDescriptionEditor from '../src/renderer/src/components/RequirementDescriptionEditor'
-import { FULL_REQUIREMENTS_TEMPLATE, PAGE_REQUIREMENTS_TEMPLATE } from '../src/renderer/src/constants/applicationRequirements'
+import {
+  FULL_REQUIREMENTS_TEMPLATE,
+  MAX_REQUIREMENT_DESCRIPTION_LENGTH,
+  PAGE_REQUIREMENTS_TEMPLATE,
+  WARN_REQUIREMENT_DESCRIPTION_LENGTH
+} from '../src/renderer/src/constants/applicationRequirements'
 import { initialApplicationDraft } from '../src/renderer/src/components/Welcome/constants'
 import { buildApplicationSchema } from '../src/renderer/src/components/Welcome/utils'
 import type { ApplicationDraft } from '../src/renderer/src/typings'
@@ -146,3 +151,52 @@ test('真实 Form.Item 保持必填校验并将最终需求交给现有创建配
   }
 })
 
+test('需求输入框实时计数、12,000 字温和提醒与 20,000 字硬上限在主框和放大弹窗同步生效', () => {
+  let root!: ReactTestRenderer
+  let setExternal!: (value: string) => void
+  /** 受控承载编辑器，覆盖手动输入、超限截断与外部超长回填删减。 */
+  function Host(): ReactElement {
+    const [value, setValue] = useState('')
+    setExternal = setValue
+    return <RequirementDescriptionEditor value={value} onChange={setValue} />
+  }
+  act(() => { root = create(<Host />) })
+  try {
+    assert.equal(input(root).props.maxLength, MAX_REQUIREMENT_DESCRIPTION_LENGTH)
+    const countText = (): string => root.root.findAllByType('span')
+      .find((node) => String(node.props.className).includes('requirement-editor-count'))!.children.join('')
+    assert.equal(countText(), '0 / 20,000 字')
+    assert.equal(root.root.findAll((node) => String(node.props.className).includes('requirement-editor-length-hint')).length, 0)
+
+    // 达到 12,000 字提醒阈值时展示温和提示，不阻断继续编辑。
+    act(() => input(root).props.onChange({ target: { value: '需'.repeat(WARN_REQUIREMENT_DESCRIPTION_LENGTH) } }))
+    assert.equal(countText(), '12,000 / 20,000 字')
+    const warnHint = root.root.find((node) => String(node.props.className).includes('requirement-editor-length-hint'))
+    assert.equal(warnHint.props.role, 'status')
+    assert.match(warnHint.children.join(''), /PRD 文档/)
+
+    // 超出 20,000 字的输入与追加模板都会被截断至 20,000 字上限。
+    act(() => input(root).props.onChange({ target: { value: '需'.repeat(MAX_REQUIREMENT_DESCRIPTION_LENGTH + 500) } }))
+    assert.equal(input(root).props.value.length, MAX_REQUIREMENT_DESCRIPTION_LENGTH)
+    assert.equal(countText(), '20,000 / 20,000 字')
+    click(root, '+ 添加页面')
+    assert.equal(input(root).props.value.length, MAX_REQUIREMENT_DESCRIPTION_LENGTH)
+
+    // 放大编辑弹窗同样施加 20,000 字硬上限并实时显示计数。
+    click(root, '放大编辑')
+    assert.equal(input(root, true).props.maxLength, MAX_REQUIREMENT_DESCRIPTION_LENGTH)
+    act(() => input(root, true).props.onChange({ target: { value: '改'.repeat(MAX_REQUIREMENT_DESCRIPTION_LENGTH + 80) } }))
+    assert.equal(input(root, true).props.value.length, MAX_REQUIREMENT_DESCRIPTION_LENGTH)
+    act(() => modal(root, '放大编辑应用需求描述').props.onCancel())
+
+    // 外部回填若超出 20,000 字，展示错误提醒并允许用户平滑删减。
+    act(() => setExternal('超'.repeat(MAX_REQUIREMENT_DESCRIPTION_LENGTH + 20)))
+    assert.equal(countText(), '20,020 / 20,000 字')
+    const errorHint = root.root.findByProps({ role: 'alert' })
+    assert.match(errorHint.children.join(''), /超过 20,000 字上限/)
+    act(() => input(root).props.onChange({ target: { value: '超'.repeat(MAX_REQUIREMENT_DESCRIPTION_LENGTH + 5) } }))
+    assert.equal(input(root).props.value.length, MAX_REQUIREMENT_DESCRIPTION_LENGTH + 5, '删减超长内容时不应强行跳切')
+  } finally {
+    act(() => root.unmount())
+  }
+})

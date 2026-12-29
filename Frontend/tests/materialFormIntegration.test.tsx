@@ -334,3 +334,28 @@ test('ZIP 展开条目超过 64 份时表单校验阻止提交创建', async () 
     restore()
   }
 })
+
+test('应用需求描述超过 20,000 字时表单校验阻止提交，精简后可通过', async () => {
+  const restore = services(() => ({ requirementMaterial: { status: 'completed', entries } }))
+  let root: ReactTestRenderer | undefined
+  let form!: FormInstance<ApplicationDraft>
+  /** 使用真实 ApplicationForm 验证 senario 20,000 字上限兜底。 */
+  function Host(): ReactElement {
+    ;[form] = Form.useForm<ApplicationDraft>()
+    return <ApplicationForm form={form} initialValues={{ ...initialApplicationDraft, appName: '示例', projectPath: '/local/app' }} />
+  }
+  try {
+    await act(async () => { root = create(<Host />) })
+    await act(async () => form.setFieldsValue({ senario: '需'.repeat(20_001) }))
+    await assert.rejects(
+      () => form.validateFields(['senario']),
+      (error: { errorFields?: Array<{ errors: string[] }> }) =>
+        Boolean(error.errorFields?.some((field) => field.errors.some((msg) => msg.includes('20,000 字'))))
+    )
+    await act(async () => form.setFieldsValue({ senario: '需'.repeat(20_000) }))
+    await form.validateFields(['senario'])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})

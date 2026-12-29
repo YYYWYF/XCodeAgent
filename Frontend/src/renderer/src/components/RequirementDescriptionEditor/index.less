@@ -6,6 +6,8 @@
   --req-secondary: var(--modal-text-secondary, var(--wb-text-secondary, #b2a0c2));
   --req-border: var(--modal-border, var(--wb-border, #3f2b55));
   --req-accent: var(--modal-accent, var(--wb-accent, #8b5cf6));
+  --req-warning: var(--modal-warning, var(--wb-warning, #e8c06a));
+  --req-danger: var(--modal-danger, var(--wb-danger, #ff8a80));
   min-width: 0;
   padding: 12px;
   border: 1px solid var(--req-border);
@@ -76,6 +78,8 @@
   --req-secondary: var(--modal-text-secondary, var(--wb-text-secondary, #766489));
   --req-border: var(--modal-border, var(--wb-border, #e2d7ed));
   --req-accent: var(--modal-accent, var(--wb-accent, #7c3aed));
+  --req-warning: var(--modal-warning, var(--wb-warning, #8a5a00));
+  --req-danger: var(--modal-danger, var(--wb-danger, #b42318));
 }
 
 // 设置页只读展示保留一层边框，可滚动与复制，不呈现可编辑输入框的边框和缩放手柄。
@@ -117,11 +121,54 @@
   > .@{class-prefix}-requirement-material-actions { margin-inline-start: auto; }
 }
 
+.@{class-prefix}-requirement-editor-footer {
+  margin-top: 6px;
+}
+
 .@{class-prefix}-requirement-editor-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  margin-top: 4px;
+}
+
+.@{class-prefix}-requirement-editor-count {
+  margin-inline-start: auto;
+  color: var(--req-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.@{class-prefix}-requirement-editor-count--warn {
+  color: var(--req-warning);
+  font-weight: 500;
+}
+
+.@{class-prefix}-requirement-editor-count--error {
+  color: var(--req-danger);
+  font-weight: 600;
+}
+
+.@{class-prefix}-requirement-editor-length-hint {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.@{class-prefix}-requirement-editor-length-hint--warn {
+  color: var(--req-warning);
+  background: color-mix(in srgb, var(--req-warning) 10%, var(--req-bg));
+  border: 1px solid color-mix(in srgb, var(--req-warning) 32%, var(--req-border));
+}
+
+.@{class-prefix}-requirement-editor-length-hint--error {
+  color: var(--req-danger);
+  background: color-mix(in srgb, var(--req-danger) 10%, var(--req-bg));
+  border: 1px solid color-mix(in srgb, var(--req-danger) 36%, var(--req-border));
 }
 
 // 指引浮层以按钮自身的容器为坐标原点，不借用整行工具栏或外层弹窗定位。

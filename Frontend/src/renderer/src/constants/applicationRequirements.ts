@@ -1,3 +1,9 @@
+/** 应用需求描述输入框的硬字数上限，兼顾复杂多页需求与内部推理模型单轮响应稳定性。 */
+export const MAX_REQUIREMENT_DESCRIPTION_LENGTH = 20_000
+
+/** 超过该字数时提示需求较长、进入需求分析可能耗时偏久，并引导长文档改用 PRD 上传。 */
+export const WARN_REQUIREMENT_DESCRIPTION_LENGTH = 12_000
+
 /** 常驻填写指引，说明应用整体与各页面需要提供的业务信息。 */
 export const APPLICATION_REQUIREMENTS_PLACEHOLDER = `一、应用整体描述
 

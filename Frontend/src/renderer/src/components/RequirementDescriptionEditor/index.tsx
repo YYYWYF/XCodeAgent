@@ -4,7 +4,9 @@ import { useState, type ReactElement, type ReactNode } from 'react'
 import {
   APPLICATION_REQUIREMENTS_PLACEHOLDER,
   FULL_REQUIREMENTS_TEMPLATE,
-  PAGE_REQUIREMENTS_TEMPLATE
+  MAX_REQUIREMENT_DESCRIPTION_LENGTH,
+  PAGE_REQUIREMENTS_TEMPLATE,
+  WARN_REQUIREMENT_DESCRIPTION_LENGTH
 } from '../../constants/applicationRequirements'
 import { cx } from '../../utils'
 import ActionTooltip from './ActionTooltip'
@@ -47,11 +49,16 @@ export default function RequirementDescriptionEditor({
   const [insertTarget, setInsertTarget] = useState<'main' | 'expanded' | null>(null)
   const editable = !disabled && !readOnly
 
-  /** 主输入只通过父层受控值更新，放大弹窗内只维护待确认的临时内容。 */
+  /** 主输入只通过父层受控值更新，放大弹窗内只维护待确认的临时内容；新增输入受 20,000 字硬上限约束。 */
   function update(nextValue: string, expanded: boolean): void {
     if (!editable) return
-    if (expanded) setExpandedDraft(nextValue)
-    else onChange?.(nextValue)
+    const current = expanded ? expandedDraft ?? '' : value
+    // 允许用户从外部回填的超长内容中逐段删减；仅在增长或超限输入时按上限截断。
+    const bounded = nextValue.length > MAX_REQUIREMENT_DESCRIPTION_LENGTH && nextValue.length >= current.length
+      ? nextValue.slice(0, MAX_REQUIREMENT_DESCRIPTION_LENGTH)
+      : nextValue
+    if (expanded) setExpandedDraft(bounded)
+    else onChange?.(bounded)
   }
 
   /** 非空需求先打开选择窗口，禁止未经确认覆盖用户内容。 */
@@ -83,16 +90,50 @@ export default function RequirementDescriptionEditor({
     setInsertTarget(null)
   }
 
-  /** 渲染主输入及弹窗共用的模板与页面操作，按钮均不提交外层表单。 */
+  /** 渲染主输入及弹窗共用的模板、页面操作、字数统计与超长提醒，按钮均不提交外层表单。 */
   function actions(expanded: boolean): ReactElement {
+    const current = expanded ? expandedDraft ?? '' : value
+    const length = current.length
+    const isOverLimit = length > MAX_REQUIREMENT_DESCRIPTION_LENGTH
+    const isAtLimit = length === MAX_REQUIREMENT_DESCRIPTION_LENGTH
+    const isWarn = length >= WARN_REQUIREMENT_DESCRIPTION_LENGTH
+    const limitLabel = MAX_REQUIREMENT_DESCRIPTION_LENGTH.toLocaleString('en-US')
+    const hint = isOverLimit
+      ? `当前已超过 ${limitLabel} 字上限，请精简后再创建；超长文档建议改用上方「PRD 文档」上传识别。`
+      : isAtLimit
+        ? `已达到 ${limitLabel} 字上限；如需补充完整长篇需求，建议改用上方「PRD 文档」上传识别。`
+        : isWarn
+          ? '当前需求较长，进入需求分析可能耗时较久；长篇文档建议优先通过上方「PRD 文档」上传识别。'
+          : ''
     return (
-      <div className={cx('requirement-editor-actions')}>
-        <ActionTooltip title="插入应用整体与页面需求模板；已有内容时可选择追加或替换。">
-          <Button htmlType="button" onClick={() => requestTemplate(expanded)}>插入需求模板</Button>
-        </ActionTooltip>
-        <ActionTooltip title="在现有内容末尾追加一个页面描述模板，保留已填写的需求。">
-          <Button htmlType="button" onClick={() => addPage(expanded)}>+ 添加页面</Button>
-        </ActionTooltip>
+      <div className={cx('requirement-editor-footer')}>
+        <div className={cx('requirement-editor-actions')}>
+          <ActionTooltip title="插入应用整体与页面需求模板；已有内容时可选择追加或替换。">
+            <Button htmlType="button" onClick={() => requestTemplate(expanded)}>插入需求模板</Button>
+          </ActionTooltip>
+          <ActionTooltip title="在现有内容末尾追加一个页面描述模板，保留已填写的需求。">
+            <Button htmlType="button" onClick={() => addPage(expanded)}>+ 添加页面</Button>
+          </ActionTooltip>
+          <span
+            className={cx(
+              'requirement-editor-count',
+              isOverLimit ? 'requirement-editor-count--error' : isWarn && 'requirement-editor-count--warn'
+            )}
+          >
+            {`${length.toLocaleString('en-US')} / ${limitLabel} 字`}
+          </span>
+        </div>
+        {hint ? (
+          <p
+            className={cx(
+              'requirement-editor-length-hint',
+              isOverLimit ? 'requirement-editor-length-hint--error' : 'requirement-editor-length-hint--warn'
+            )}
+            role={isOverLimit ? 'alert' : 'status'}
+          >
+            {hint}
+          </p>
+        ) : null}
       </div>
     )
   }
@@ -125,6 +166,7 @@ export default function RequirementDescriptionEditor({
           aria-label="应用需求描述"
           value={value}
           rows={rows}
+          maxLength={editable ? MAX_REQUIREMENT_DESCRIPTION_LENGTH : undefined}
           autoSize={readOnly ? { minRows: 1, maxRows: rows } : false}
           disabled={disabled} readOnly={readOnly} placeholder={readOnly ? undefined : placeholder}
           onChange={(event) => update(event.target.value, false)}
@@ -143,6 +185,7 @@ export default function RequirementDescriptionEditor({
           <div className={cx('requirement-editor-columns')}>
             <div className={cx('requirement-editor-draft')}>
               <Input.TextArea aria-label="放大编辑需求内容" value={expandedDraft ?? ''}
+                maxLength={MAX_REQUIREMENT_DESCRIPTION_LENGTH}
                 onChange={(event) => update(event.target.value, true)} placeholder={placeholder} />
               {actions(true)}
             </div>
