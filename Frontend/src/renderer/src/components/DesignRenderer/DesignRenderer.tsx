@@ -17,12 +17,11 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import { Typography } from 'antd'
 import { cx } from '../../utils'
 import { compileTsx } from './compileTsx'
+import DesignErrorFallbackCard from './DesignErrorFallbackCard'
 import './DesignRenderer.less'
 
-const { Paragraph } = Typography
 const DESIGN_FRAME_URL = 'devagentstudio-design://runtime/design-frame.html'
 
 type RenderState =
@@ -184,15 +183,7 @@ export default function DesignRenderer({
       ) : null}
       {state.kind === 'error' ? (
         <div className={cx('design-renderer-fallback')}>
-          <Paragraph type="secondary" style={{ margin: 0 }}>
-            设计稿渲染失败。
-          </Paragraph>
-          <Paragraph
-            type="secondary"
-            style={{ margin: '8px 0 0', whiteSpace: 'pre-wrap' }}
-          >
-            {state.message}
-          </Paragraph>
+          <DesignErrorFallbackCard errorDetail={state.message} />
         </div>
       ) : null}
     </div>

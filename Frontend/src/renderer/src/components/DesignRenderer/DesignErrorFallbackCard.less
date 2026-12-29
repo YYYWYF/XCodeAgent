@@ -1,0 +1,318 @@
+// 卡通风格设计稿错误兜底卡片：完整继承工作台明暗主题紫色令牌，默认收起原始报错详情。
+.@{class-prefix}-design-error-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: min(100%, 560px);
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 12px 8px;
+  color: var(--wb-text, #2c1d3f);
+}
+
+.@{class-prefix}-design-error-card-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: center;
+}
+
+.@{class-prefix}-design-error-card-title {
+  margin: 0;
+  color: var(--wb-text, #2c1d3f);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.@{class-prefix}-design-error-card-subtitle {
+  max-width: 540px;
+  margin: 0;
+  color: var(--wb-text-secondary, #766489);
+  font-size: 12.5px;
+  line-height: 19px;
+  text-wrap: balance;
+}
+
+.@{class-prefix}-design-error-card-nowrap {
+  white-space: nowrap;
+}
+
+.@{class-prefix}-design-error-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+// 卡通小画师“哎呀出错啦”插画样式
+.@{class-prefix}-design-error-mascot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 184px;
+  height: 126px;
+}
+
+.@{class-prefix}-design-error-mascot-svg {
+  width: 184px;
+  height: 126px;
+  overflow: visible;
+}
+
+.@{class-prefix}-design-error-mascot-shadow {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 13%, transparent);
+}
+
+.@{class-prefix}-design-error-mascot-buddy {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: xa-design-error-bob 3.2s ease-in-out infinite;
+}
+
+.@{class-prefix}-design-error-mascot-beret {
+  fill: var(--wb-accent, #7c3aed);
+  stroke: color-mix(in srgb, var(--wb-accent, #7c3aed) 68%, var(--wb-text, #2c1d3f));
+  stroke-width: 1.6;
+}
+
+.@{class-prefix}-design-error-mascot-beret-stem {
+  stroke: var(--wb-accent, #7c3aed);
+  stroke-width: 2.2;
+}
+
+.@{class-prefix}-design-error-mascot-body {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 18%, var(--wb-surface, #ffffff));
+  stroke: var(--wb-accent-border, #c4b5fd);
+  stroke-width: 1.8;
+}
+
+.@{class-prefix}-design-error-mascot-badge {
+  fill: var(--wb-accent, #7c3aed);
+  opacity: 0.85;
+}
+
+.@{class-prefix}-design-error-mascot-ear {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 22%, var(--wb-surface, #ffffff));
+  stroke: var(--wb-accent-border, #c4b5fd);
+  stroke-width: 1.6;
+}
+
+.@{class-prefix}-design-error-mascot-head {
+  fill: var(--wb-surface, #ffffff);
+  stroke: var(--wb-accent-border, #c4b5fd);
+  stroke-width: 2;
+}
+
+.@{class-prefix}-design-error-mascot-face {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 8%, var(--wb-canvas, #faf8ff));
+}
+
+.@{class-prefix}-design-error-mascot-eye-line {
+  stroke: var(--wb-text, #2c1d3f);
+  stroke-width: 2;
+}
+
+.@{class-prefix}-design-error-mascot-blush {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 30%, #ff78a5);
+  opacity: 0.55;
+}
+
+.@{class-prefix}-design-error-mascot-mouth {
+  stroke: var(--wb-accent, #7c3aed);
+  stroke-width: 1.9;
+}
+
+.@{class-prefix}-design-error-mascot-sweat {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 36%, var(--wb-surface, #ffffff));
+  stroke: var(--wb-accent, #7c3aed);
+  stroke-width: 1.3;
+}
+
+.@{class-prefix}-design-error-mascot-hand {
+  stroke: var(--wb-accent-border, #c4b5fd);
+  stroke-width: 4.2;
+}
+
+.@{class-prefix}-design-error-mascot-paw {
+  fill: var(--wb-surface, #ffffff);
+  stroke: var(--wb-accent-border, #c4b5fd);
+  stroke-width: 1.8;
+}
+
+.@{class-prefix}-design-error-mascot-board {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: rotate(3.5deg);
+}
+
+.@{class-prefix}-design-error-mascot-board-bg {
+  fill: var(--wb-surface, #ffffff);
+  stroke: var(--wb-border-strong, #d9cde8);
+  stroke-width: 1.8;
+}
+
+.@{class-prefix}-design-error-mascot-dot {
+  &.@{class-prefix}-is-d1 { fill: color-mix(in srgb, var(--wb-danger, #b42318) 65%, var(--wb-surface, #fff)); }
+  &.@{class-prefix}-is-d2 { fill: color-mix(in srgb, var(--wb-warning, #8a5a00) 65%, var(--wb-surface, #fff)); }
+  &.@{class-prefix}-is-d3 { fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 55%, var(--wb-surface, #fff)); }
+}
+
+.@{class-prefix}-design-error-mascot-board-divider {
+  stroke: var(--wb-border, #e2d7ed);
+  stroke-width: 1.3;
+}
+
+.@{class-prefix}-design-error-mascot-wire {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 14%, var(--wb-surface-subtle, #f5f2fb));
+}
+
+.@{class-prefix}-design-error-mascot-alert-bg {
+  fill: color-mix(in srgb, var(--wb-warning, #d97706) 16%, var(--wb-surface, #ffffff));
+  stroke: color-mix(in srgb, var(--wb-warning, #d97706) 62%, var(--wb-border, #e2d7ed));
+  stroke-width: 1.6;
+}
+
+.@{class-prefix}-design-error-mascot-alert-mark {
+  stroke: var(--wb-warning, #d97706);
+  stroke-width: 2.2;
+}
+
+.@{class-prefix}-design-error-mascot-alert-dot {
+  fill: var(--wb-warning, #d97706);
+}
+
+.@{class-prefix}-design-error-mascot-spark {
+  fill: color-mix(in srgb, var(--wb-accent, #7c3aed) 35%, transparent);
+
+  &.@{class-prefix}-is-s2 {
+    fill: color-mix(in srgb, var(--wb-warning, #d97706) 35%, transparent);
+  }
+}
+
+// 收拢的「查看错误详情」抽屉与一键复制操作
+.@{class-prefix}-design-error-detail-drawer {
+  width: 100%;
+  border: 1px solid var(--wb-border-strong, #d9cde8);
+  border-radius: 10px;
+  background: var(--wb-surface, #ffffff);
+  overflow: hidden;
+  text-align: left;
+  transition: border-color 150ms ease;
+
+  &:hover,
+  &.@{class-prefix}-is-expanded {
+    border-color: var(--wb-accent-border, #c4b5fd);
+  }
+}
+
+.@{class-prefix}-design-error-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--wb-surface-subtle, #f7f4fc);
+}
+
+.@{class-prefix}-design-error-detail-toggle {
+  display: inline-flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--wb-text-secondary, #6b5b7d);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  text-align: left;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--wb-accent, #7c3aed);
+    outline: none;
+  }
+
+  &:focus-visible {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--wb-accent, #7c3aed) 24%, transparent);
+  }
+}
+
+.@{class-prefix}-design-error-detail-arrow {
+  margin-left: 2px;
+  font-size: 11px;
+}
+
+.@{class-prefix}-design-error-detail-copy.ant-btn {
+  flex: 0 0 auto;
+  color: var(--wb-text-secondary, #6b5b7d);
+  font-size: 12px;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--wb-accent, #7c3aed);
+    background: color-mix(in srgb, var(--wb-accent, #7c3aed) 10%, transparent);
+  }
+}
+
+.@{class-prefix}-design-error-detail-body {
+  max-height: 180px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--wb-border, #e2d7ed);
+  background: var(--wb-editor, var(--wb-canvas, #fbf9fe));
+  overflow: auto;
+  // 切断父级 scrollbar-color 继承，保证 Windows/Electron 下自定义细滚动条生效。
+  scrollbar-color: auto;
+  scrollbar-width: auto;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  &::-webkit-scrollbar-button {
+    display: none;
+  }
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  &::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--wb-accent, #7c3aed) 24%, transparent);
+  }
+  &::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--wb-accent, #7c3aed) 44%, transparent);
+  }
+}
+
+.@{class-prefix}-design-error-detail-pre {
+  margin: 0;
+  color: var(--wb-text, #2c1d3f);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+@keyframes xa-design-error-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .@{class-prefix}-design-error-mascot-buddy {
+    animation: none;
+  }
+}

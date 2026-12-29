@@ -40,6 +40,7 @@ import {
 } from '../../service/iterationOrigin'
 import IterationBadge from '../IterationBadge'
 import DesignRenderer from '../DesignRenderer/DesignRenderer'
+import DesignErrorFallbackCard from '../DesignRenderer/DesignErrorFallbackCard'
 import { getAvailableTemplates } from '../../service/templateService'
 import UiDesignTemplatePicker from './UiDesignTemplatePicker'
 import UiDesignFeedback from './UiDesignFeedback'
@@ -1221,18 +1222,73 @@ export default function UiDesignConfirmationPanel({
                           <div className={cx('ui-design-card-loading')}>
                             <UiDesignLiveProgressCard progress={liveProgress} />
                           </div>
-                        ) : page.status === 'generation_failed' || page.status === 'cancelled' ? (
-                          <div className={cx('ui-design-card-empty', page.status === 'generation_failed' ? 'is-failed' : 'is-cancelled')}>
+                        ) : page.status === 'generation_failed' ? (
+                          <div className={cx('ui-design-card-empty', 'is-failed')}>
+                            <DesignErrorFallbackCard
+                              title="设计稿生成遇到了点小波折"
+                              subtitle="可点击下方「重试生成」再试一次，或先「补充建议」引导本次生成。"
+                              errorDetail={page.error}
+                              actions={retryAdvicePageId === pageId ? (
+                                <div className={cx('ui-design-retry-advice')}>
+                                  <label htmlFor={`ui-design-retry-advice-${pageId}`}>补充生成建议（选填）</label>
+                                  <p id={`ui-design-retry-advice-help-${pageId}`}>
+                                    AI 会在遵守产品规划的前提下参考你的建议；留空直接按原流程重试。
+                                  </p>
+                                  <Input.TextArea
+                                    id={`ui-design-retry-advice-${pageId}`}
+                                    aria-describedby={`ui-design-retry-advice-help-${pageId}`}
+                                    autoFocus
+                                    rows={3}
+                                    maxLength={4000}
+                                    disabled={disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)}
+                                    placeholder="例如：布局尽量精简，甘特图任务条单击展开右侧抽屉、双击弹出编辑弹窗。"
+                                    value={retryAdviceDrafts[pageId] ?? ''}
+                                    onChange={(event) => {
+                                      const nextValue = event.target.value
+                                      setRetryAdviceDrafts((prev) => ({ ...prev, [pageId]: nextValue }))
+                                    }}
+                                  />
+                                  <div className={cx('ui-design-card-empty-actions', 'ui-design-retry-advice-actions')}>
+                                    <Button onClick={() => setRetryAdvicePageId(null)}>取消</Button>
+                                    <Button
+                                      icon={<ReloadOutlined />}
+                                      disabled={disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)}
+                                      onClick={() => submitPageAction(pageId, 'regenerate', undefined, retryAdviceDrafts[pageId])}
+                                      type="primary"
+                                    >
+                                      {(retryAdviceDrafts[pageId] ?? '').trim() ? '带建议重试' : '重试生成'}
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className={cx('ui-design-card-empty-actions')}>
+                                  {!readOnly ? (
+                                    <Button
+                                      icon={<FormOutlined />}
+                                      disabled={disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page)}
+                                      onClick={() => setRetryAdvicePageId(pageId)}
+                                    >
+                                      补充建议
+                                    </Button>
+                                  ) : null}
+                                  <Button
+                                    icon={<ReloadOutlined />}
+                                    disabled={artifactView ? disabled || savingScreenshotBinding || syncingScreenshotReferences || generationSlotsFull || !isPageActionable(page) : undefined}
+                                    onClick={() => submitPageAction(pageId, 'regenerate')}
+                                    type="primary"
+                                  >
+                                    重试生成
+                                  </Button>
+                                </div>
+                              )}
+                            />
+                          </div>
+                        ) : page.status === 'cancelled' ? (
+                          <div className={cx('ui-design-card-empty', 'is-cancelled')}>
                             <InboxOutlined className={cx('ui-design-card-empty-icon')} />
-                            <span className={cx('ui-design-card-empty-title')}>
-                              {page.status === 'cancelled' ? '已停止生成' : '设计稿生成失败'}
-                            </span>
+                            <span className={cx('ui-design-card-empty-title')}>已停止生成</span>
                             <span className={cx('ui-design-card-empty-hint')}>
-                              {page.error
-                                ? page.error.length > 120
-                                  ? `${page.error.slice(0, 120)}…`
-                                  : page.error
-                                : '可点击「重试生成」重新生成本页设计稿，或先「补充建议」引导本次生成。'}
+                              可点击「重试生成」重新生成本页设计稿，或先「补充建议」引导本次生成。
                             </span>
                             {retryAdvicePageId === pageId ? (
                               <div className={cx('ui-design-retry-advice')}>

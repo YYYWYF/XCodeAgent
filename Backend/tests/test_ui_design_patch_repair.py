@@ -180,6 +180,59 @@ class UiDesignAstCheckTests(unittest.TestCase):
         assert result2 is not None
         self.assertEqual(result2, ([], []))
 
+    def test_ast_check_catches_undefined_runtime_variables_and_avoids_false_positives(self) -> None:
+        """作用域级 AST 校验应拦住未声明变量（如 visibleDemands）和漏 import 的 antd 工具，同时不误报合法 TS/TSX。"""
+
+        from app.services.ui_design_ast_check import inspect_tsx_ast
+        from app.services.ui_design_generator import validate_page_code
+
+        buggy = (
+            "import React, { useMemo } from 'react';\n"
+            "import { Card } from 'antd';\n"
+            "const RdScheduleWorkbench: React.FC = () => {\n"
+            "  const filteredDemands = useMemo(() => [{ id: 1 }], []);\n"
+            "  const onSave = () => message.success('ok');\n"
+            "  return <Card onClick={onSave}>{visibleDemands.length}{filteredDemands.length}</Card>;\n"
+            "};\n"
+            "export default RdScheduleWorkbench;\n"
+        )
+        result = inspect_tsx_ast(buggy, _REACT_BUILTIN_TAGS)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result[0], [])
+        joined = "\n".join(result[1])
+        self.assertIn("L5", joined)
+        self.assertIn("`message`", joined)
+        self.assertIn("L6", joined)
+        self.assertIn("`visibleDemands`", joined)
+
+        ok, err = validate_page_code("", buggy)
+        self.assertFalse(ok)
+        self.assertIn("visibleDemands", err)
+        self.assertIn("ReferenceError", err)
+
+        valid = (
+            "import React, { useEffect, useState, type FC } from 'react';\n"
+            "import { Button, message } from 'antd';\n"
+            "interface Item { id: string }\n"
+            "const Board: FC<{ init?: Item[] }> = ({ init = [] }) => {\n"
+            "  const [items, setItems] = useState<Item[]>(init);\n"
+            "  useEffect(() => { helper(); }, []);\n"
+            "  function helper() { setItems((prev) => prev.map((x) => ({ ...x }))); }\n"
+            "  const onRun = () => {\n"
+            "    if (typeof maybeGlobal !== 'undefined') console.log(items);\n"
+            "    try {\n"
+            "      for (const item of items) { var lastId = item.id; }\n"
+            "      const { length: total = 0 } = items;\n"
+            "      message.info(String(total) + String(lastId ?? ''));\n"
+            "    } catch (err) { console.error(err); }\n"
+            "  };\n"
+            "  return <Button onClick={onRun}>ok</Button>;\n"
+            "};\n"
+            "export default Board;\n"
+        )
+        self.assertEqual(inspect_tsx_ast(valid, _REACT_BUILTIN_TAGS), ([], []))
+
 
 class UiDesignRetryInstructionTests(unittest.TestCase):
     """验证单页重试补充建议沿 AG-UI 协议校验并透传给页面生成模型。"""

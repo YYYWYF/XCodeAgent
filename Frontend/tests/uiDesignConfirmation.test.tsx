@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement, type ComponentProps } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
-import { Button, Input, Modal, Select, Table, Typography } from 'antd'
+import { Button, Input, Modal, Select, Table, Typography, message } from 'antd'
 import UiDesignConfirmationPanel from '../src/renderer/src/components/Welcome/UiDesignConfirmationPanel'
 import UiDesignArtifactTable from '../src/renderer/src/components/Welcome/UiDesignArtifactTable'
 import UiDesignLiveProgressCard from '../src/renderer/src/components/Welcome/UiDesignLiveProgressCard'
 import UiDesignTemplatePicker from '../src/renderer/src/components/Welcome/UiDesignTemplatePicker'
+import DesignErrorFallbackCard from '../src/renderer/src/components/DesignRenderer/DesignErrorFallbackCard'
 import { watchUiDesignGeneration, type UiDesignLiveProgress, type UiDesignWatchSnapshot } from '../src/renderer/src/service/uiDesignLiveProgress'
 import { DesignArtifactMaterialsContext } from '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/designArtifactMaterials'
 import WorkflowRunCard from '../src/renderer/src/components/AiChatPanel/components/WorkflowRunCard'
@@ -1383,6 +1384,71 @@ test('同版本修订或产品规划过期时放开重新配置入口，仅历�
     const staleButtons = root!.root.findAllByType(Button).filter((b) => b.props.children === '重新配置')
     assert.equal(Boolean(staleButtons[1].props.disabled), false, '产品规划已更新（productPlanStale）时全部页面放开重新配置')
   } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
+test('设计稿报错卡片默认展示卡通提示并收起报错代码，支持展开查看错误详情与一键复制', async () => {
+  const restore = installRendererDom()
+  const copiedTexts: string[] = []
+  const toasts: string[] = []
+  const originalSuccess = message.success
+  message.success = ((content: unknown) => {
+    toasts.push(String(content))
+    return undefined as unknown as ReturnType<typeof message.success>
+  }) as typeof message.success
+  Object.assign(window, {
+    matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    devAgentStudio: {
+      clipboard: {
+        writeText: async (text: string) => { copiedTexts.push(text) }
+      }
+    }
+  })
+  const stackError = 'visibleDemands is not defined\nReferenceError: visibleDemands is not defined\nat RdScheduleWorkbench (<anonymous>:334:29)'
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(createElement(DesignErrorFallbackCard, { errorDetail: stackError }))
+    })
+    // 1. 默认态友好展示卡通插画与温和提示，不直接暴露底层报错代码和堆栈。
+    const collapsedMarkup = JSON.stringify(root!.toJSON())
+    assert.match(collapsedMarkup, /设计稿渲染开了点小差/)
+    assert.doesNotMatch(collapsedMarkup, /visibleDemands is not defined/, '默认折叠态不得直接把报错代码展示在主界面')
+    assert.equal(root!.root.findAllByType('pre').length, 0)
+    assert.equal(
+      root!.root.findAllByType('svg').filter((node) => String(node.props.className).includes('design-error-mascot-svg')).length,
+      1,
+      '应展示卡通小画师 SVG 插画'
+    )
+
+    // 2. 点击「查看错误详情」展开完整错误堆栈，再次点击收起。
+    const toggleBtn = root!.root.findAllByType('button').find((node) =>
+      String(node.props.className).includes('design-error-detail-toggle')
+    )!
+    assert.equal(toggleBtn.props['aria-expanded'], false)
+    assert.ok(toggleBtn.findAllByType('span').some((s) => s.children.join('') === '查看错误详情'))
+    await act(async () => { toggleBtn.props.onClick() })
+    assert.equal(root!.root.findAllByType('pre').length, 1)
+    assert.equal(root!.root.findByType('pre').children.join(''), stackError)
+    const collapseBtn = root!.root.findAllByType('button').find((node) =>
+      String(node.props.className).includes('design-error-detail-toggle')
+    )!
+    assert.equal(collapseBtn.props['aria-expanded'], true)
+    assert.ok(collapseBtn.findAllByType('span').some((s) => s.children.join('') === '收起错误详情'))
+
+    // 3. 点击「复制错误」写入完整原始报错文本并反馈「已复制」。
+    const copyBtn = root!.root.findAllByType(Button).find((button) => button.props.children === '复制错误')!
+    await act(async () => { await copyBtn.props.onClick() })
+    assert.deepEqual(copiedTexts, [stackError])
+    assert.deepEqual(toasts, ['错误详情已复制'])
+    assert.ok(root!.root.findAllByType(Button).some((button) => button.props.children === '已复制'))
+
+    await act(async () => { collapseBtn.props.onClick() })
+    assert.equal(root!.root.findAllByType('pre').length, 0)
+  } finally {
+    message.success = originalSuccess
     if (root) await act(async () => root!.unmount())
     restore()
   }

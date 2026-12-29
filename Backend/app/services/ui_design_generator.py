@@ -947,7 +947,7 @@ def validate_page_code(
     ast_checked = inspect_tsx_ast(code, _REACT_BUILTIN_TAGS)
     if ast_checked and ast_checked[1]:
         sections.append(
-            "以下 JSX 属性写法会导致运行时白屏：\n"
+            "以下运行时代码问题会导致白屏或 ReferenceError：\n"
             + "\n".join(f"- {item}" for item in ast_checked[1])
         )
     if isinstance(page, dict):
