@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const frontendRoot = path.resolve(scriptDir, '..')
-const supportedPlatforms = new Set(['win32', 'darwin'])
+const supportedPlatforms = new Set(['win32', 'darwin','linux'])
 const appEnv = process.argv
   .find((argument) => argument.startsWith('--env='))
   ?.slice('--env='.length)
@@ -58,12 +58,12 @@ if (unexpectedFiles.length > 0) {
   process.exit(1)
 }
 
-if (platform === 'darwin') {
+if (platform !== 'win32') {
   try {
     fs.accessSync(path.join(backendResourceDir, executableName), fs.constants.X_OK)
   } catch {
     console.error(
-      `Packaged macOS backend is not executable: ${path.join(backendResourceDir, executableName)}`
+     `Packaged ${platform} backend is not executable: ${path.join(backendResourceDir, executableName)}`
     )
     process.exit(1)
   }
@@ -80,7 +80,7 @@ function resolvePlatform() {
 
   if (!supportedPlatforms.has(platformValue)) {
     console.error(`Unsupported backend resource platform: ${platformValue}`)
-    console.error('Supported platforms: win32, darwin')
+    console.error('Supported platforms: win32, darwin, linux')
     process.exit(1)
   }
 
@@ -106,6 +106,9 @@ function resolveArchitecture(platformValue) {
 function buildHint(platformValue) {
   if (platformValue === 'win32') {
     return `powershell -ExecutionPolicy Bypass -File ../scripts/build-backend-win.ps1 -Env ${appEnv}`
+  }
+  if (platformValue === 'linux') {
+    return `bash ../scripts/build-backend-linux.sh --env ${appEnv}`
   }
   return `bash ../scripts/build-backend-mac.sh ${architecture} --env ${appEnv}`
 }

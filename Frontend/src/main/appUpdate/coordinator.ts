@@ -83,6 +83,15 @@ export class AppUpdateCoordinator {
       if (this.finished) return
       if (!release.updateAvailable) return this.finish(true)
       this.update({ latestAppVersion: release.latestAppVersion })
+      // Linux 的 .deb 没有自动安装路径，检测到新版时停留在需人工获取新版本的提示，
+      // 等待用户"继续"进入应用或"退出"。
+      if (process.platform === 'linux') {
+        this.update({
+          phase: 'manual-update-required',
+          message: 'UOS版本不支持自动更新，请联系孙博伟/80303865, 张蓉蓉/80280239 获取新版本链接'
+        })
+        return
+      }
       if (!release.appDownloadUrl) throw new Error('更新地址缺失')
       this.driver = this.options.createDriver(release.appDownloadUrl)
       const manifest = await this.deadline(
@@ -125,8 +134,12 @@ export class AppUpdateCoordinator {
     }
   }
 
-  /** 源码运行不能替换 Electron 开发程序，只允许返回原启动流程。 */
+  /** 源码运行不能替换 Electron 开发程序；Linux 人工更新提示也在此确认进入应用。 */
   continueDevelopment(): void {
+    if (this.state.phase === 'manual-update-required') {
+      this.finish(true)
+      return
+    }
     if (!this.options.isPackaged && this.state.phase === 'downloaded') this.finish(true)
   }
 

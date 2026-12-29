@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { Button, Progress, Spin } from 'antd'
-import { CloudDownloadOutlined, CheckCircleOutlined } from '@ant-design/icons'
+import { CloudDownloadOutlined, CheckCircleOutlined,InfoCircleOutlined } from '@ant-design/icons'
 import type { AppUpdateState } from '../../shared/appUpdate'
 import { ApplicationThemeProvider, useApplicationTheme } from './hooks/useApplicationTheme'
 import { loadApplicationTheme } from './service/applicationSettings'
@@ -52,12 +52,13 @@ export function UpdateApp(): JSX.Element {
   }
   const downloaded = state?.phase === 'downloaded'
   const installing = state?.phase === 'installing'
+  const manual = state?.phase === 'manual-update-required'
   const failed = state?.phase === 'error'
   return (
     <main className={cx('update-page')} data-theme={theme}>
       <header className={cx('update-header')}>
         <span className={cx('update-icon')}>
-          {downloaded ? <CheckCircleOutlined /> : <CloudDownloadOutlined />}
+          {downloaded ? <CheckCircleOutlined /> : manual ? <InfoCircleOutlined /> : <CloudDownloadOutlined />}
         </span>
         <div>
           <strong>DevAgent Studio</strong>
@@ -81,7 +82,19 @@ export function UpdateApp(): JSX.Element {
             <Button onClick={() => void act('quit')}>退出</Button>
           </footer>
         </section>
-      ) : (
+      ) : manual ? (
+        <section className={cx('update-confirm')} role="dialog" aria-labelledby="manual-update-title">
+          <h1 id="manual-update-title">新版本需要人工更新</h1>
+          <p>{state.message}</p>
+          {state.latestAppVersion && <small>最新版本 {state.latestAppVersion}</small>}
+          <footer>
+            <Button type="primary" onClick={() => void act('continueDevelopment')}>
+              继续
+            </Button>
+            <Button onClick={() => void act('quit')}>退出</Button>
+          </footer>
+        </section>
+        ) : (
         <section className={cx('update-status')} aria-live="polite">
           <h1>
             {failed

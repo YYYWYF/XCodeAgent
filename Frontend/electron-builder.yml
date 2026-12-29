@@ -1,5 +1,5 @@
 appId: com.devagentstudio.app
-productName: DevAgent Studio
+productName: DevAgentStudio
 directories:
   buildResources: build
 files:
@@ -55,13 +55,30 @@ dmg:
   artifactName: ${name}-${version}-setup.${ext}
 linux:
   target:
-    - AppImage
-    - snap
     - deb
-  maintainer: electronjs.org
+  executableName: devagentstudio
+  # deb 强制要求 "名称 <邮箱>" 形式的 Maintainer，请替换为实际的发布邮箱。
+  maintainer: DevAgent Studio <devagentstudio@example.com>
+  vendor: DevAgent Studio
   category: Utility
-appImage:
-  artifactName: ${name}-${version}.${ext}
+  synopsis: DevAgent Studio
+  icon: build/icon.png
+  desktop:
+    # 安装目录改为无空格 /opt/DevAgentStudio 后，桌面入口显示名仍保留原产品名。
+    Name: DevAgent Studio
+  extraResources:
+    - from: resources/backend/linux
+      to: backend
+      filter:
+        - .env
+        - .env.st
+        - .env.uat
+        - .env.prd
+        - '**/*'
+deb:
+  artifactName: devagentstudio-${version}-${arch}.${ext}
+  packageName: devagentstudio
+  afterInstall: build/deb-after-install.sh
 npmRebuild: false
 # 各环境使用独立 CDN，固定清单名以匹配客户端的 latest 更新通道。
 detectUpdateChannel: false

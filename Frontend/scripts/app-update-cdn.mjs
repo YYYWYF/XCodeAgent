@@ -14,7 +14,7 @@ function artifactName(value) {
     value !== path.basename(value) ||
     /[\\/:]/.test(value) ||
     value.includes('\0') ||
-    !/\.(exe|zip|dmg)(\.blockmap)?$/i.test(value)
+    !/\.(exe|zip|dmg|deb)(\.blockmap)?$/i.test(value)
   )
     throw new Error(`非法更新产物名称：${value}`)
   return value
@@ -73,7 +73,7 @@ export async function prepareCdn(directory, manifestNames = ['latest.yml', 'late
     }
     files.set(name, { bytes, size: bytes.length })
   }
-  if (!version) throw new Error('未找到 latest.yml 或 latest-mac.yml，请先生成更新包')
+  if (!version) throw new Error(`未找到 ${manifestNames.join(' 或 ')}，请先生成更新包`)
   return { files, version }
 }
 

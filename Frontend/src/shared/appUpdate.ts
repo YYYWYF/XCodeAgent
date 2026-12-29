@@ -3,6 +3,7 @@ export type AppUpdatePhase =
   | 'downloading'
   | 'downloaded'
   | 'installing'
+  | 'manual-update-required'
   | 'error'
   | 'continuing'
   | 'quitting'
