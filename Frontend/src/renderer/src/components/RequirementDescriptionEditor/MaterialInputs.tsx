@@ -17,9 +17,11 @@ import {
   requirementFileMediaType
 } from '../../service/requirementMaterialFiles'
 import { useMaterialDraftRecognition } from '../../service/useMaterialDraftRecognition'
+import type { MaterialLiveOutput } from '../../service/requirementMaterialLiveOutput'
 import type { RequirementFileDraft, RequirementImageDraft } from '../../typings'
 import { cx } from '../../utils'
 import { MaterialFileRow, MaterialImageRow } from './MaterialEvidence'
+import MaterialLiveOutputDrawer from './MaterialLiveOutputDrawer'
 import MaterialUploadButton from './MaterialUploadButton'
 import ActionTooltip from './ActionTooltip'
 import './MaterialInputs.less'
@@ -72,6 +74,7 @@ export default function RequirementMaterialInputs({
   const [selectionError, setSelectionError] = useState('')
   const [merging, setMerging] = useState(false)
   const [mergeProgress, setMergeProgress] = useState('')
+  const [mergeLiveOutput, setMergeLiveOutput] = useState<MaterialLiveOutput>()
   const [mergeError, setMergeError] = useState('')
 
   /** 任一材料或状态变化都作废旧合并回执，创建前必须重新显式核对。 */
@@ -169,9 +172,13 @@ export default function RequirementMaterialInputs({
     setMerging(true)
     setMergeError('')
     setMergeProgress('正在将材料整理为连贯的需求描述…')
+    setMergeLiveOutput(undefined)
     onMergedChange?.(false)
     try {
-      const result = await mergeRequirementMaterials(base, materials, controller.signal, setMergeProgress)
+      const result = await mergeRequirementMaterials(base, materials, controller.signal, (message, liveOutput) => {
+        setMergeProgress(message)
+        if (liveOutput) setMergeLiveOutput(liveOutput)
+      })
       if (!controller.signal.aborted) {
         onDescriptionChange?.(result.description)
         onMergedChange?.(true)
@@ -180,7 +187,7 @@ export default function RequirementMaterialInputs({
     } catch (reason) {
       if (!controller.signal.aborted) setMergeError(reason instanceof Error ? reason.message : '合并需求失败，请重试。')
     } finally {
-      if (mergeAbort.current === controller) { mergeAbort.current = undefined; setMerging(false) }
+      if (mergeAbort.current === controller) { mergeAbort.current = undefined; setMerging(false); setMergeLiveOutput(undefined) }
     }
   }
 
@@ -189,6 +196,7 @@ export default function RequirementMaterialInputs({
     mergeAbort.current?.abort()
     mergeAbort.current = undefined
     setMerging(false)
+    setMergeLiveOutput(undefined)
   }
 
   const hasMaterials = value.length > 0 || files.length > 0
@@ -244,10 +252,12 @@ export default function RequirementMaterialInputs({
     {hasMaterials ? <MaterialRecognitionRules recognizing={recognizing} queuedCount={queuedIds.size} /> : null}
     {hasMaterials ? <ul className={cx('requirement-material-list')}>
       {files.map((draft) => <MaterialFileRow key={draft.id} draft={draft} disabled={busy} queued={queuedIds.has(draft.id)}
-        progress={recognition.progress[draft.id]} onStart={() => recognition.start(draft.id)}
+        progress={recognition.progress[draft.id]} liveOutput={recognition.liveOutputs[draft.id]}
+        onStart={() => recognition.start(draft.id)}
         onStop={() => recognition.stop(draft.id)} onRemove={() => recognition.removeFile(draft.id)} />)}
       {value.map((image) => <MaterialImageRow key={image.id} image={image} disabled={busy} queued={queuedIds.has(image.id)}
-        progress={recognition.progress[image.id]} onStart={() => recognition.start(image.id)}
+        progress={recognition.progress[image.id]} liveOutput={recognition.liveOutputs[image.id]}
+        onStart={() => recognition.start(image.id)}
         onStop={() => recognition.stop(image.id)} onRemove={() => recognition.removeImage(image.id)} />)}
     </ul> : null}
     {hasMaterials ? <>
@@ -259,6 +269,7 @@ export default function RequirementMaterialInputs({
         {merging ? <span className={cx('requirement-material-merge-progress')} role="status">{mergeProgress}</span> : null}
         {merging ? <Button type="text" size="small" onClick={cancelMerge}>取消</Button> : null}
       </div>
+      {merging ? <MaterialLiveOutputDrawer liveOutput={mergeLiveOutput} compact /> : null}
       {mergeError ? <Alert className={cx('requirement-material-merge-error')} type="error" showIcon
         message={mergeError} action={<Button size="small" onClick={() => void startMerge()}>重试</Button>} /> : null}
     </> : null}

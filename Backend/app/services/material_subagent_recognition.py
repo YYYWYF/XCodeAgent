@@ -17,6 +17,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from app.agents.messages import _coerce_content_text, extract_chunk_thinking_text
 from app.agents.model_factory import create_chat_model, thinking_disabled_kwargs
 from app.config import Settings
+from app.services.material_live_stream import (
+    emit_material_live_chunk,
+    flush_material_live_stream,
+    material_live_section,
+    record_material_live_chunk,
+)
 from app.services.material_subagent_client import (
     MaterialSubagentCancelled,
     MaterialSubagentClient,
@@ -131,6 +137,8 @@ async def astream_primary_text_model(
             raise PrimaryTextRefusalError("模型拒绝了本次材料请求。")
         thinking = extract_chunk_thinking_text(chunk)
         await _call_maybe_async(on_event, bool(thinking))
+        if thinking:
+            await emit_material_live_chunk("thinking", thinking)
         text = _coerce_content_text(getattr(chunk, "content", ""))
         if text:
             size += len(text)
@@ -138,6 +146,7 @@ async def astream_primary_text_model(
                 raise PrimaryTextOutputLimitError("材料处理结果超过响应预算。")
             parts.append(text)
             await _call_maybe_async(on_text, text)
+            await emit_material_live_chunk("output", text)
     return "".join(parts)
 
 
@@ -183,12 +192,15 @@ async def stream_subagent_images(
         ext = image_extension_for_media_type(item.media_type)
         full_prompt = f"{system_prompt}\n\n{user_prompt}"
 
-        async def handle_single_event(kind: str, _value: Any) -> None:
-            """投影单图流式连接与正文接收进度。"""
+        async def handle_single_event(kind: str, value: Any) -> None:
+            """投影单图流式连接与正文接收进度，并同步模型输出尾流。"""
             if kind == "connected":
                 await report("connected", "上游已建立响应流，等待内部多模态模型分析…", 35)
             elif kind == "token":
+                if isinstance(value, str) and value:
+                    record_material_live_chunk("output", value)
                 await report("receiving", "已收到模型识别结果，正在接收完整内容…", 70)
+                await flush_material_live_stream()
 
         text = await client.astream_image(
             item.pixels, ext, item.media_type, full_prompt,
@@ -215,10 +227,12 @@ async def stream_subagent_images(
         async with semaphore:
             for attempt in (0, 1):
                 try:
-                    async def on_view_event(kind: str, _value: Any) -> None:
-                        """首次连上流式网关时立即投影状态，避免多图阶段长时间静默。"""
+                    async def on_view_event(kind: str, value: Any) -> None:
+                        """首次连上流式网关时立即投影状态，并把单视图增量送入实时尾流。"""
                         if kind == "connected":
                             await report("connected", "上游已建立响应流，正在逐视图解析截图…", 30)
+                        elif kind == "token" and isinstance(value, str) and value:
+                            await emit_material_live_chunk("output", value, section=f"视图 {index}/{len(selected)}")
 
                     description = await client.astream_image(
                         pixels, ext, item.media_type, view_prompt,
@@ -266,15 +280,16 @@ async def stream_subagent_images(
         "generated_at 使用当前 UTC ISO 8601 时间，app_info 优先遵循明确背景。\n"
         f"逐视图观察结果：\n\n" + "\n\n".join(descriptions) + f"\n\nJSON Schema：{schema_text}"
     )
-    synthesized = await astream_primary_text_model(
-        settings,
-        system_prompt=system_prompt,
-        user_prompt=synthesis_prompt,
-        max_tokens=max_tokens,
-        timeout_seconds=active.material_model_timeout_seconds,
-        max_chars=max_chars,
-        disable_thinking=True,
-    )
+    with material_live_section("多图汇总"):
+        synthesized = await astream_primary_text_model(
+            settings,
+            system_prompt=system_prompt,
+            user_prompt=synthesis_prompt,
+            max_tokens=max_tokens,
+            timeout_seconds=active.material_model_timeout_seconds,
+            max_chars=max_chars,
+            disable_thinking=True,
+        )
     return synthesized, extra_omitted
 
 

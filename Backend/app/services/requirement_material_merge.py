@@ -17,6 +17,8 @@ import openai
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
+from app.observability.model_stream_diagnostics import REASONING_KEYS
+from app.services.material_live_stream import emit_material_live_chunk
 from app.services.material_subagent_recognition import (
     PrimaryTextOutputLimitError,
     PrimaryTextRefusalError,
@@ -143,8 +145,19 @@ async def _stream_merge_text(settings: Settings, content: str, session_id: str) 
                 model=settings.model_api_name, max_tokens=_output_max_tokens(settings), system=_PROMPT,
                 messages=[{"role": "user", "content": content}],
             ) as stream:
-                async for text in stream.text_stream:
-                    collect(text)
+                if hasattr(stream, "__aiter__"):
+                    async for event in stream:
+                        if event.type != "content_block_delta":
+                            continue
+                        if event.delta.type == "thinking_delta" and event.delta.thinking:
+                            await emit_material_live_chunk("thinking", event.delta.thinking)
+                        elif event.delta.type == "text_delta" and event.delta.text:
+                            collect(event.delta.text)
+                            await emit_material_live_chunk("output", event.delta.text)
+                else:
+                    async for text in stream.text_stream:
+                        collect(text)
+                        await emit_material_live_chunk("output", text)
                 message = await stream.get_final_message()
                 if message.stop_reason == "max_tokens":
                     raise RequirementMaterialMergeError("整理后的需求超出模型输出预算，请减少材料后重试。")
@@ -168,12 +181,19 @@ async def _stream_merge_text(settings: Settings, content: str, session_id: str) 
                     if not chunk.choices:
                         continue
                     choice = chunk.choices[0]
+                    reasoning_piece = next(
+                        (value for key in REASONING_KEYS if isinstance((value := getattr(choice.delta, key, None)), str) and value),
+                        "",
+                    )
+                    if reasoning_piece:
+                        await emit_material_live_chunk("thinking", reasoning_piece)
                     if choice.finish_reason == "length":
                         raise RequirementMaterialMergeError("整理后的需求超出模型输出预算，请减少材料后重试。")
                     if choice.finish_reason == "content_filter":
                         raise RequirementMaterialMergeError("材料模型拒绝了本次整理，请核对材料或更换材料模型。")
                     if choice.delta.content:
                         collect(choice.delta.content)
+                        await emit_material_live_chunk("output", choice.delta.content)
     logger.info("需求描述整理响应完成：provider=%s chars=%d", settings.model_provider, size)
     return "".join(parts)
 

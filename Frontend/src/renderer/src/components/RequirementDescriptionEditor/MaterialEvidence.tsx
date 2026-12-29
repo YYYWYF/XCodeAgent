@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import type { Dispatch, ReactElement, RefObject, SetStateAction } from 'react'
 import { Button, Tooltip } from 'antd'
 import { VerticalAlignTopOutlined } from '@ant-design/icons'
+import type { MaterialLiveOutput } from '../../service/requirementMaterialLiveOutput'
 import type { RequirementFileDraft, RequirementImageDraft } from '../../typings'
 import { cx } from '../../utils'
+import MaterialLiveOutputDrawer from './MaterialLiveOutputDrawer'
 
 /** 为本地截图创建临时预览地址，切换文件或卸载时立即释放。 */
 function ImageThumbnail({ file }: { file: File }): ReactElement {
@@ -111,11 +113,12 @@ function useRecognitionExpanded(status: RequirementImageDraft['status']): readon
 }
 
 /** 展示单张截图的缩略图、只读参考页面名和按需展开的识别结果。 */
-export function MaterialImageRow({ image, disabled, queued = false, progress, onStart, onStop, onRemove }: {
+export function MaterialImageRow({ image, disabled, queued = false, progress, liveOutput, onStart, onStop, onRemove }: {
   image: RequirementImageDraft
   disabled?: boolean
   queued?: boolean
   progress?: string
+  liveOutput?: MaterialLiveOutput
   onStart: () => void
   onStop: () => void
   onRemove: () => void
@@ -141,7 +144,10 @@ export function MaterialImageRow({ image, disabled, queued = false, progress, on
     {image.status === 'pending' && queued ? <p className={cx('requirement-material-queue-hint')} aria-live="polite">
       已加入识别队列，当前识别结束后会自动开始，无需重复点击。
     </p> : null}
-    {image.status === 'recognizing' ? <MaterialRecognitionProgress message={progress || '正在识别…'} /> : null}
+    {image.status === 'recognizing' ? <>
+      <MaterialRecognitionProgress message={progress || '正在识别…'} />
+      <MaterialLiveOutputDrawer liveOutput={liveOutput} />
+    </> : null}
     {image.error ? <p className={cx('requirement-material-error')} role="alert">{image.error}</p> : null}
     {expanded && evidence ? <div className={cx('requirement-material-evidence')}>
       {evidence.pageName ? <p><strong>参考页面名：</strong>{evidence.pageName}</p> : null}
@@ -153,11 +159,12 @@ export function MaterialImageRow({ image, disabled, queued = false, progress, on
 }
 
 /** 展示文档或 HTML 文件，以及 ZIP 内逐份材料的识别摘要和限制。 */
-export function MaterialFileRow({ draft, disabled, queued = false, progress, onStart, onStop, onRemove }: {
+export function MaterialFileRow({ draft, disabled, queued = false, progress, liveOutput, onStart, onStop, onRemove }: {
   draft: RequirementFileDraft
   disabled?: boolean
   queued?: boolean
   progress?: string
+  liveOutput?: MaterialLiveOutput
   onStart: () => void
   onStop: () => void
   onRemove: () => void
@@ -183,7 +190,10 @@ export function MaterialFileRow({ draft, disabled, queued = false, progress, onS
     {draft.status === 'pending' && queued ? <p className={cx('requirement-material-queue-hint')} aria-live="polite">
       已加入识别队列，当前识别结束后会自动开始，无需重复点击。
     </p> : null}
-    {draft.status === 'recognizing' ? <MaterialRecognitionProgress message={progress || '正在识别…'} /> : null}
+    {draft.status === 'recognizing' ? <>
+      <MaterialRecognitionProgress message={progress || '正在识别…'} />
+      <MaterialLiveOutputDrawer liveOutput={liveOutput} />
+    </> : null}
     {draft.error ? <p className={cx('requirement-material-error')} role="alert">{draft.error}</p> : null}
     {expanded && entries.length ? <div className={cx('requirement-material-evidence')}>
       {entries.map((entry) => <section key={entry.materialId} className={cx('requirement-material-entry')}>

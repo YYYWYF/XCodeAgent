@@ -10,6 +10,7 @@ import type {
 import { createAgUiHttpAgent } from './authentication'
 import { listMaterials, readMaterial } from './requirementMaterialBrowser'
 import type { RequirementMaterialScope, RequirementMaterialListResult, RequirementMaterialContent } from './requirementMaterialBrowser'
+import { readMaterialLiveOutput, type MaterialLiveOutput } from './requirementMaterialLiveOutput'
 export { createRequirementMaterialHtmlPreview } from './requirementMaterialBrowser'
 export type {
   RequirementMaterialScope, RequirementMaterialMetadata, RequirementMaterialListResult,
@@ -23,6 +24,7 @@ export const REQUIREMENT_IMAGE_ACCEPT = '.png,.jpg,.jpeg,image/png,image/jpeg'
 type MaterialPayload = {
   status: 'in_progress' | 'completed' | 'failed'
   progress?: { message?: string }
+  liveOutput?: unknown
   evidence?: RequirementImageEvidence
   error?: { message?: string }
 }
@@ -392,7 +394,7 @@ function recognizedEvidence(payload: MaterialPayload | undefined): RequirementIm
 export async function recognizeRequirementImage(
   file: File,
   signal: AbortSignal,
-  onProgress: (message: string) => void,
+  onProgress: (message: string, liveOutput?: MaterialLiveOutput) => void,
   context = ''
 ): Promise<RequirementImageEvidence> {
   const mediaType = requirementImageMediaType(file)
@@ -408,7 +410,9 @@ export async function recognizeRequirementImage(
       const payload = readMaterialPayload(event.snapshot)
       if (!payload) return
       received = payload
-      if (payload.status === 'in_progress' && payload.progress?.message) onProgress(payload.progress.message)
+      if (payload.status === 'in_progress' && payload.progress?.message) {
+        onProgress(payload.progress.message, readMaterialLiveOutput(payload.liveOutput))
+      }
     }
   }
   const abort = (): void => { agent.abortRun() }
@@ -427,7 +431,8 @@ export async function recognizeRequirementImage(
 
 /** 同一批多图只发起一次联合识别，所有原图的全局视图先于细节切片进入模型。 */
 export async function recognizeRequirementImages(
-  files: File[], context: string, signal: AbortSignal, onProgress: (message: string) => void
+  files: File[], context: string, signal: AbortSignal,
+  onProgress: (message: string, liveOutput?: MaterialLiveOutput) => void
 ): Promise<RequirementImageEvidence> {
   if (!files.length || files.length > MAX_REQUIREMENT_IMAGES) throw new Error('请选择一至四张截图进行联合识别。')
   const images: Array<{ mediaType: string; data: string }> = []
@@ -446,7 +451,9 @@ export async function recognizeRequirementImages(
       const payload = readMaterialPayload(event.snapshot)
       if (!payload) return
       received = payload
-      if (payload.status === 'in_progress' && payload.progress?.message) onProgress(payload.progress.message)
+      if (payload.status === 'in_progress' && payload.progress?.message) {
+        onProgress(payload.progress.message, readMaterialLiveOutput(payload.liveOutput))
+      }
     }
   }
   const abort = (): void => { agent.abortRun() }

@@ -363,3 +363,153 @@
 .@{class-prefix}-requirement-material-merge-error {
   margin-top: 8px;
 }
+
+// 材料识别/合并中的模型思考与正文折叠预览，采用无边框轻量层级，复用弹窗与工作台明暗主题变量。
+.@{class-prefix}-requirement-material-live-drawer {
+  margin-top: 4px;
+
+  &.@{class-prefix}-is-compact {
+    margin-top: 6px;
+  }
+}
+
+.@{class-prefix}-requirement-material-live-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.16s ease, background-color 0.16s ease;
+
+  &:hover {
+    color: var(--modal-accent, var(--wb-accent));
+    background: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 6%, transparent);
+
+    .@{class-prefix}-requirement-material-live-toggle-main {
+      color: var(--modal-accent, var(--wb-accent));
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--modal-accent, var(--wb-accent));
+    outline-offset: -2px;
+  }
+}
+
+.@{class-prefix}-requirement-material-live-toggle-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  transition: color 0.16s ease;
+
+  .@{class-prefix}-requirement-material-live-drawer.@{class-prefix}-is-expanded & {
+    color: var(--modal-text, var(--wb-text));
+    font-weight: 500;
+  }
+}
+
+.@{class-prefix}-requirement-material-live-chevron {
+  flex: 0 0 auto;
+  color: var(--modal-accent, var(--wb-accent));
+  transition: transform 0.16s ease;
+
+  &.@{class-prefix}-is-expanded {
+    transform: rotate(90deg);
+  }
+}
+
+.@{class-prefix}-requirement-material-live-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0;
+  font-size: 11.5px;
+
+  > span + span::before {
+    content: '·';
+    margin: 0 6px;
+    color: var(--modal-text-secondary, var(--wb-text-secondary));
+    opacity: 0.55;
+  }
+}
+
+.@{class-prefix}-requirement-material-live-pill {
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-variant-numeric: tabular-nums;
+}
+
+.@{class-prefix}-requirement-material-live-state {
+  color: var(--modal-accent, var(--wb-accent));
+  white-space: nowrap;
+}
+
+.@{class-prefix}-requirement-material-live-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 220px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  // 比上方 7% 进度条更浅一层（3.5%），保留整体色块感的同时保持清爽透气。
+  background: color-mix(
+    in srgb,
+    var(--modal-accent, var(--wb-accent)) 3.5%,
+    var(--modal-surface, var(--wb-surface))
+  );
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--modal-text, var(--wb-text)) 3%, transparent);
+  overflow-y: auto;
+}
+
+.@{class-prefix}-requirement-material-live-empty {
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.@{class-prefix}-requirement-material-live-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.@{class-prefix}-requirement-material-live-section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.@{class-prefix}-requirement-material-live-pre {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--modal-text, var(--wb-text));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+
+  &.@{class-prefix}-is-thinking {
+    padding-left: 8px;
+    color: var(--modal-text-secondary, var(--wb-text-secondary));
+    border-left: 2px solid color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 36%, transparent);
+  }
+}

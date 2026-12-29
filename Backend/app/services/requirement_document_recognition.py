@@ -26,6 +26,7 @@ from app.agents.model_factory import thinking_disabled_kwargs
 from app.config import Settings
 from app.observability.model_request_observation import safe_tool_id
 from app.observability.model_stream_diagnostics import REASONING_KEYS
+from app.services.material_live_stream import emit_material_live_chunk, material_live_section
 from app.services.material_subagent_client import MaterialSubagentClient, MaterialSubagentError
 from app.services.material_subagent_recognition import (
     PrimaryTextOutputLimitError,
@@ -298,13 +299,17 @@ async def _stream_anthropic(
                     event.delta if event.type == "content_block_delta" else None
                 )
                 kind = getattr(block, "type", None)
-                timing.observe_event(
-                    reasoning=kind in {"thinking", "thinking_delta", "redacted_thinking", "signature_delta"},
-                )
+                is_reasoning = kind in {"thinking", "thinking_delta", "redacted_thinking", "signature_delta"}
+                timing.observe_event(reasoning=is_reasoning)
+                if kind in {"thinking", "thinking_delta"}:
+                    thinking_piece = getattr(block, "thinking", None)
+                    if isinstance(thinking_piece, str) and thinking_piece:
+                        await emit_material_live_chunk("thinking", thinking_piece)
                 text = getattr(block, "text", None) if kind in {"text", "text_delta"} else None
                 if isinstance(text, str) and text:
                     timing.receive(text)
                     collector.append(text)
+                    await emit_material_live_chunk("output", text)
                 if event.type == "message_stop":
                     finished = True
             if not finished:
@@ -352,7 +357,13 @@ async def _stream_openai(
                     timing.observe_event()
                     continue
                 choice = chunk.choices[0]
-                timing.observe_event(reasoning=any(getattr(choice.delta, key, None) for key in REASONING_KEYS))
+                reasoning_piece = next(
+                    (value for key in REASONING_KEYS if isinstance((value := getattr(choice.delta, key, None)), str) and value),
+                    "",
+                )
+                timing.observe_event(reasoning=bool(reasoning_piece) or any(getattr(choice.delta, key, None) for key in REASONING_KEYS))
+                if reasoning_piece:
+                    await emit_material_live_chunk("thinking", reasoning_piece)
                 if choice.finish_reason == "length":
                     raise _ModelOutputLimit("材料识别结果超出模型输出预算。")
                 if choice.finish_reason == "content_filter" or getattr(choice.delta, "refusal", None):
@@ -364,6 +375,7 @@ async def _stream_openai(
                 if choice.delta.content:
                     timing.receive(choice.delta.content)
                     collector.append(choice.delta.content)
+                    await emit_material_live_chunk("output", choice.delta.content)
         if not finished:
             raise _IncompleteStreamError()
     return collector.text()
@@ -513,13 +525,15 @@ async def _recognize_part(
 ) -> _RecognitionResult:
     """瞬态故障最多补试一次；较大原文首段超时则优先缩小问题范围。"""
     phase = request.phase if isinstance(request, _RecognitionInput) else "whole"
+    section_label = "汇总" if phase == "summary" else (f"第 {part} 段" if part else "")
     run_id = safe_tool_id(current_model_action_run_id()) or "-"
     input_bytes = len(request.content.encode("utf-8"))
     for attempt in (1, 2):
         timing = _StreamTiming()
         outcome, error = "ok", None
         try:
-            return _parse_result(await _read_attempt(settings, request, session_id, timing))
+            with material_live_section(section_label):
+                return _parse_result(await _read_attempt(settings, request, session_id, timing))
         except asyncio.CancelledError:
             outcome = "cancelled"
             raise
@@ -855,11 +869,31 @@ async def _recognize_subagent_vqa_entry(
         "严格按照系统提示的 JSON 结构返回中文识别结果，不要遗漏关键规则、约束和例外。"
     )
     raw_text = ""
+    had_vqa_tokens = False
+
+    async def on_vqa_event(kind: str, value: Any) -> None:
+        """把 VQA 文档工具调用、推理说明和增量正文推送到折叠预览尾流。"""
+        nonlocal had_vqa_tokens
+        if kind == "tool":
+            await emit_material_live_chunk("thinking", "正在检索与阅读文档章节…\n", section="文档阅读")
+        elif kind == "token" and isinstance(value, str) and value:
+            had_vqa_tokens = True
+            await emit_material_live_chunk("output", value, section="文档阅读")
+        elif kind == "final" and isinstance(value, dict):
+            reason = value.get("reason")
+            if isinstance(reason, str) and reason.strip():
+                await emit_material_live_chunk("thinking", reason.strip() + "\n", section="文档阅读")
+            answer = value.get("answer")
+            if not had_vqa_tokens and isinstance(answer, str) and answer.strip():
+                await emit_material_live_chunk("output", answer, section="文档阅读")
+
     for attempt in (1, 2):
+        had_vqa_tokens = False
         try:
             raw_text = await client.astream_document(
                 entry.raw, doc_type, entry.media_type, user_prompt,
                 session_id=session_id, system_prompt=system_prompt,
+                on_event=on_vqa_event,
                 max_chars=_MAX_VQA_RESPONSE_CHARS,
             )
             break
@@ -906,15 +940,16 @@ async def _recognize_subagent_vqa_entry(
         f"材料名称：{entry.name}\n\n文档阅读结果：\n{raw_text}"
     )
     try:
-        structured = await astream_primary_text_model(
-            settings,
-            system_prompt=system_prompt,
-            user_prompt=structure_prompt,
-            max_tokens=_output_max_tokens(settings),
-            timeout_seconds=settings.material_model_timeout_seconds,
-            max_chars=_MAX_RESPONSE_CHARS,
-            disable_thinking=True,
-        )
+        with material_live_section("结构化整理"):
+            structured = await astream_primary_text_model(
+                settings,
+                system_prompt=system_prompt,
+                user_prompt=structure_prompt,
+                max_tokens=_output_max_tokens(settings),
+                timeout_seconds=settings.material_model_timeout_seconds,
+                max_chars=_MAX_RESPONSE_CHARS,
+                disable_thinking=True,
+            )
     except PrimaryTextOutputLimitError:
         logger.info("内部文档 VQA 单轮结构化超出输出预算，降级为分段整理汇总：name=%s chars=%d",
                     entry.name, len(raw_text))

@@ -13,6 +13,7 @@ from app.protocols.ag_ui_action_stream import (
 from app.protocols.application_planning_interrupt import application_planning_interrupt_from_snapshot
 from app.protocols.application_planning_run_lock import application_planning_run_lock
 from app.protocols.workflow.run_control import workflow_run_registry
+from app.services.material_live_stream import MaterialLiveStreamEmitter, bind_material_live_stream
 from app.services.material_recognition import (
     IMAGE_MIME_TYPES, MAX_SOURCE_BYTES, ImageRecognitionRequest, recognize_requirement_image,
     recognize_requirement_images,
@@ -253,103 +254,106 @@ def build_requirement_material_stream(
         if len(selected_actions) > 1:
             raise ValueError("每次只能提交一种材料操作。")
 
+        live_stream = MaterialLiveStreamEmitter(report)
+
         async def image_progress(stage: str, message: str, percent: int) -> None:
-            """通过既有 AG-UI 进度帧投影真实响应阶段，不传输模型正文。"""
-            await report(AgUiActionProgress(stage, message, percent))
+            """通过既有 AG-UI 进度帧投影真实响应阶段，并保留已接收的模型尾流。"""
+            await live_stream.report_stage(stage, message, percent)
 
-        if "requirementImages" in props:
-            try:
-                request = _ImagesRecognitionRequest.model_validate(props["requirementImages"])
-            except ValidationError:
-                raise ValueError("请提交一至四张有效的截图及必要的用户背景。") from None
+        with bind_material_live_stream(live_stream):
+            if "requirementImages" in props:
+                try:
+                    request = _ImagesRecognitionRequest.model_validate(props["requirementImages"])
+                except ValidationError:
+                    raise ValueError("请提交一至四张有效的截图及必要的用户背景。") from None
 
-            async def retry_images() -> None:
-                """联合识图瞬态重试只投影状态，不重复展示文件名或图片。"""
-                await report(AgUiActionProgress("retrying", "识图服务响应异常，正在缩小派生图后重试…", 65))
+                async def retry_images() -> None:
+                    """联合识图瞬态重试只投影状态，不重复展示文件名或图片。"""
+                    await live_stream.report_stage("retrying", "识图服务响应异常，正在缩小派生图后重试…", 65)
 
-            await report(AgUiActionProgress("recognizing", "正在联合识别本批截图…", 15))
-            evidence = await recognize_requirement_images(
-                request.images, settings, request.context, on_retry=retry_images, on_progress=image_progress,
-            )
-            return AgUiActionResult({"evidence": evidence}, "本批截图联合识别完成，请核对结果。")
-        if "requirementFile" in props:
-            try:
-                request = MaterialFileRequest.model_validate(props["requirementFile"])
-            except ValidationError:
-                raise ValueError("请提交受支持的 Word、Markdown、HTML 或 ZIP 文件。") from None
-            await report(AgUiActionProgress("parsing", "正在安全解析文档或原型…", 10))
-            last_percent = 10
+                await live_stream.report_stage("recognizing", "正在联合识别本批截图…", 15)
+                evidence = await recognize_requirement_images(
+                    request.images, settings, request.context, on_retry=retry_images, on_progress=image_progress,
+                )
+                return AgUiActionResult({"evidence": evidence}, "本批截图联合识别完成，请核对结果。")
+            if "requirementFile" in props:
+                try:
+                    request = MaterialFileRequest.model_validate(props["requirementFile"])
+                except ValidationError:
+                    raise ValueError("请提交受支持的 Word、Markdown、HTML 或 ZIP 文件。") from None
+                await live_stream.report_stage("parsing", "正在安全解析文档或原型…", 10)
+                last_percent = 10
 
-            async def file_progress(progress: dict[str, Any]) -> None:
-                """把真实分段、补试和汇总投影到原材料行，不传材料名称或模型正文。"""
-                nonlocal last_percent
-                total, completed = progress["total"], progress["completed"]
-                phase = progress["phase"]
-                part, parts = progress.get("part", 0), progress.get("parts", 0)
-                finished_parts = progress.get("finished_parts", 0)
-                reason = progress.get("reason")
-                retry_reason = {
-                    "first_text_timeout": "模型未及时返回正文",
-                    "text_idle_timeout": "模型正文长时间未更新",
-                    "stream_interrupted": "模型响应中途断开",
-                    "connect_timeout": "连接模型服务超时",
-                    "read_timeout": "模型服务响应超时",
-                }.get(reason, "材料模型响应异常")
-                within_entry = 0.0
-                if phase in {"segment", "refining", "retrying"} and parts:
-                    within_entry = 0.75 * finished_parts / parts
-                    count = f"已完成 {finished_parts}/{parts} 段"
-                    if phase == "segment":
-                        message = f"正在识别材料，{count}…"
+                async def file_progress(progress: dict[str, Any]) -> None:
+                    """把真实分段、补试和汇总投影到原材料行，并保留实时模型尾流快照。"""
+                    nonlocal last_percent
+                    total, completed = progress["total"], progress["completed"]
+                    phase = progress["phase"]
+                    part, parts = progress.get("part", 0), progress.get("parts", 0)
+                    finished_parts = progress.get("finished_parts", 0)
+                    reason = progress.get("reason")
+                    retry_reason = {
+                        "first_text_timeout": "模型未及时返回正文",
+                        "text_idle_timeout": "模型正文长时间未更新",
+                        "stream_interrupted": "模型响应中途断开",
+                        "connect_timeout": "连接模型服务超时",
+                        "read_timeout": "模型服务响应超时",
+                    }.get(reason, "材料模型响应异常")
+                    within_entry = 0.0
+                    if phase in {"segment", "refining", "retrying"} and parts:
+                        within_entry = 0.75 * finished_parts / parts
+                        count = f"已完成 {finished_parts}/{parts} 段"
+                        if phase == "segment":
+                            message = f"正在识别材料，{count}…"
+                        elif phase == "refining":
+                            cause = retry_reason if reason == "first_text_timeout" else "模型输出超限"
+                            message = f"{cause}，正在缩小第 {part} 段后重试（{count}）…"
+                        else:
+                            message = f"{retry_reason}，正在补试第 {part} 段（{count}）…"
+                    elif phase in {"summarizing", "summary_retrying"}:
+                        within_entry = 0.85
+                        message = "正在汇总各段识别结果…" if phase == "summarizing" else f"{retry_reason}，正在补试汇总…"
                     elif phase == "refining":
                         cause = retry_reason if reason == "first_text_timeout" else "模型输出超限"
-                        message = f"{cause}，正在缩小第 {part} 段后重试（{count}）…"
+                        message = f"{cause}，正在将材料拆分为较小片段后重试…"
+                    elif phase == "retrying":
+                        message = f"{retry_reason}，正在补试…"
+                    elif phase == "recognizing":
+                        message = "正在识别材料…"
                     else:
-                        message = f"{retry_reason}，正在补试第 {part} 段（{count}）…"
-                elif phase in {"summarizing", "summary_retrying"}:
-                    within_entry = 0.85
-                    message = "正在汇总各段识别结果…" if phase == "summarizing" else f"{retry_reason}，正在补试汇总…"
-                elif phase == "refining":
-                    cause = retry_reason if reason == "first_text_timeout" else "模型输出超限"
-                    message = f"{cause}，正在将材料拆分为较小片段后重试…"
-                elif phase == "retrying":
-                    message = f"{retry_reason}，正在补试…"
-                elif phase == "recognizing":
-                    message = "正在识别材料…"
-                else:
-                    message = f"已处理 {completed}/{total} 份材料。"
-                if total > 1 and phase in {"recognizing", "segment", "refining", "retrying", "summarizing", "summary_retrying"}:
-                    message = f"第 {completed + 1}/{total} 份材料：{message}"
-                last_percent = max(last_percent, 15 + round((completed + within_entry) / total * 75))
-                await report(AgUiActionProgress(phase, message, last_percent))
+                        message = f"已处理 {completed}/{total} 份材料。"
+                    if total > 1 and phase in {"recognizing", "segment", "refining", "retrying", "summarizing", "summary_retrying"}:
+                        message = f"第 {completed + 1}/{total} 份材料：{message}"
+                    last_percent = max(last_percent, 15 + round((completed + within_entry) / total * 75))
+                    await live_stream.report_stage(phase, message, last_percent)
 
-            result = await recognize_requirement_file(request, settings, on_progress=file_progress)
-            return AgUiActionResult(result, "文档或原型识别完成，请核对展开结果。")
-        if "requirementMaterialMerge" in props:
+                result = await recognize_requirement_file(request, settings, on_progress=file_progress)
+                return AgUiActionResult(result, "文档或原型识别完成，请核对展开结果。")
+            if "requirementMaterialMerge" in props:
+                try:
+                    request = RequirementMaterialMergeRequest.model_validate(props["requirementMaterialMerge"])
+                except ValidationError:
+                    raise ValueError("材料合并请求无效，请检查识别结果后重试。") from None
+                await live_stream.report_stage("merging", "正在将材料整理为连贯的需求描述…", 15)
+
+                async def retry_merge() -> None:
+                    """把需求整理过程中的瞬态补试直接投影到原表单。"""
+                    await live_stream.report_stage("retrying", "需求整理服务响应异常，正在重试…", 65)
+
+                result = await merge_requirement_materials(request, settings, on_retry=retry_merge)
+                return AgUiActionResult(result.model_dump(), "材料内容已整理并回填需求描述，可继续编辑。")
             try:
-                request = RequirementMaterialMergeRequest.model_validate(props["requirementMaterialMerge"])
+                request = ImageRecognitionRequest.model_validate(props.get(_STATE))
             except ValidationError:
-                raise ValueError("材料合并请求无效，请检查识别结果后重试。") from None
-            await report(AgUiActionProgress("merging", "正在将材料整理为连贯的需求描述…", 15))
+                raise ValueError("请提交一张不超过 8 MB 的 PNG、JPG 或 WebP 图片。") from None
 
-            async def retry_merge() -> None:
-                """把需求整理过程中的瞬态补试直接投影到原表单。"""
-                await report(AgUiActionProgress("retrying", "需求整理服务响应异常，正在重试…", 65))
+            async def retry() -> None:
+                """只投影提示，不把上游错误、源文件名或原图放进事件。"""
+                await live_stream.report_stage("retrying", "识别服务响应异常，正在缩小图片后重试…", 65)
 
-            result = await merge_requirement_materials(request, settings, on_retry=retry_merge)
-            return AgUiActionResult(result.model_dump(), "材料内容已整理并回填需求描述，可继续编辑。")
-        try:
-            request = ImageRecognitionRequest.model_validate(props.get(_STATE))
-        except ValidationError:
-            raise ValueError("请提交一张不超过 8 MB 的 PNG、JPG 或 WebP 图片。") from None
-
-        async def retry() -> None:
-            """只投影提示，不把上游错误、源文件名或原图放进事件。"""
-            await report(AgUiActionProgress("retrying", "识别服务响应异常，正在缩小图片后重试…", 65))
-
-        await report(AgUiActionProgress("recognizing", "正在识别截图中的页面和布局…", 15))
-        evidence = await recognize_requirement_image(request, settings, on_retry=retry, on_progress=image_progress)
-        return AgUiActionResult({"evidence": evidence.model_dump(by_alias=True)}, "截图识别完成，请核对结果。")
+            await live_stream.report_stage("recognizing", "正在识别截图中的页面和布局…", 15)
+            evidence = await recognize_requirement_image(request, settings, on_retry=retry, on_progress=image_progress)
+            return AgUiActionResult({"evidence": evidence.model_dump(by_alias=True)}, "截图识别完成，请核对结果。")
 
     return build_ag_ui_action_stream(
         payload=payload, event_name=_EVENT, state_key=_STATE, run_id_prefix=_EVENT,

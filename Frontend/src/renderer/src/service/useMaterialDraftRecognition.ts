@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { RequirementFileDraft, RequirementImageDraft } from '../typings'
 import { recognizeRequirementImage, recognizeRequirementImages } from './requirementMaterials'
 import { recognizeRequirementFile } from './requirementMaterialFiles'
+import type { MaterialLiveOutput } from './requirementMaterialLiveOutput'
 
 type RecognitionOptions = {
   images: RequirementImageDraft[]
@@ -23,6 +24,7 @@ export function useMaterialDraftRecognition({
   images, files, context = '', disabled, onImagesChange, onFilesChange, onMaterialsChanged
 }: RecognitionOptions): {
   progress: Record<string, string>
+  liveOutputs: Record<string, MaterialLiveOutput>
   queuedIds: string[]
   start: (id?: string) => void
   stop: (id: string) => void
@@ -38,6 +40,7 @@ export function useMaterialDraftRecognition({
   const [activeId, setActiveId] = useState<string>()
   const [requestVersion, setRequestVersion] = useState(0)
   const [progress, setProgress] = useState<Record<string, string>>({})
+  const [liveOutputs, setLiveOutputs] = useState<Record<string, MaterialLiveOutput>>({})
   imagesRef.current = images
   filesRef.current = files
   callbacks.current = { onImagesChange, onFilesChange, onMaterialsChanged }
@@ -77,9 +80,12 @@ export function useMaterialDraftRecognition({
     if (queued) setRequestVersion((value) => value + 1)
   }
 
-  /** 同批图片共享一个进度，列表中的每一张都能看到真实状态。 */
-  const reportProgress = (ids: string[], message: string): void => {
+  /** 同批图片共享一个进度与模型尾流，列表中的每一张都能看到真实状态。 */
+  const reportProgress = (ids: string[], message: string, liveOutput?: MaterialLiveOutput): void => {
     setProgress((previous) => ({ ...previous, ...Object.fromEntries(ids.map((id) => [id, message])) }))
+    if (liveOutput) {
+      setLiveOutputs((previous) => ({ ...previous, ...Object.fromEntries(ids.map((id) => [id, liveOutput])) }))
+    }
   }
 
   /** 停止当前项或其联合识别批次，同批成员明确失败并可分别重试。 */
@@ -138,7 +144,7 @@ export function useMaterialDraftRecognition({
     const run = async (): Promise<void> => {
       try {
         if (imageBatch.length) {
-          const progress = (message: string): void => reportProgress(ids, message)
+          const progress = (message: string, liveOutput?: MaterialLiveOutput): void => reportProgress(ids, message, liveOutput)
           const evidence = imageBatch.length > 1
             ? await recognizeRequirementImages(imageBatch.map((item) => item.file), context, controller.signal, progress)
             : await recognizeRequirementImage(imageBatch[0].file, controller.signal, progress, context)
@@ -146,8 +152,8 @@ export function useMaterialDraftRecognition({
             updateImage({ ...image, status: 'recognized', evidence, error: undefined })
           })
         } else if (file) {
-          const evidence = await recognizeRequirementFile(file.file, file.kind, controller.signal, (message) => {
-            reportProgress(ids, message)
+          const evidence = await recognizeRequirementFile(file.file, file.kind, controller.signal, (message, liveOutput) => {
+            reportProgress(ids, message, liveOutput)
           })
           if (!controller.signal.aborted) updateFile({ ...file, status: 'recognized', evidence, error: undefined })
         }
@@ -169,6 +175,11 @@ export function useMaterialDraftRecognition({
           ids.forEach((id) => { delete next[id] })
           return next
         })
+        setLiveOutputs((previous) => {
+          const next = { ...previous }
+          ids.forEach((id) => { delete next[id] })
+          return next
+        })
       }
     }
     void run()
@@ -179,5 +190,5 @@ export function useMaterialDraftRecognition({
   const queuedIds = [...images, ...files]
     .filter((item) => item.status === 'pending' && requested.current.has(item.id))
     .map((item) => item.id)
-  return { progress, queuedIds, start, stop, updateFile, removeImage, removeFile }
+  return { progress, liveOutputs, queuedIds, start, stop, updateFile, removeImage, removeFile }
 }

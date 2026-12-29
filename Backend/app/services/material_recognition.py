@@ -21,6 +21,12 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import Settings
+from app.observability.model_stream_diagnostics import REASONING_KEYS
+from app.services.material_live_stream import (
+    flush_material_live_stream,
+    material_live_section,
+    record_material_live_chunk,
+)
 from app.services.material_subagent_client import MaterialSubagentError
 from app.services.material_subagent_recognition import (
     PrimaryTextOutputLimitError,
@@ -220,10 +226,14 @@ async def _stream_text(
                     if event.type != "content_block_delta":
                         continue
                     if event.delta.type == "thinking_delta" and event.delta.thinking:
+                        record_material_live_chunk("thinking", event.delta.thinking)
                         await report("analyzing", "已收到模型分析增量，正在识别页面和布局…", 45)
+                        await flush_material_live_stream()
                     elif event.delta.type == "text_delta" and event.delta.text:
                         collect(event.delta.text)
+                        record_material_live_chunk("output", event.delta.text)
                         await report("receiving", "已收到模型识别结果，正在接收完整内容…", 70)
+                        await flush_material_live_stream()
                 message = await stream.get_final_message()
                 if message.stop_reason == "max_tokens":
                     raise MaterialRecognitionError("图片识别结果超出模型输出预算，请减少截图内容后重试。")
@@ -246,13 +256,23 @@ async def _stream_text(
                     if not chunk.choices:
                         continue
                     choice = chunk.choices[0]
+                    reasoning_piece = next(
+                        (value for key in REASONING_KEYS if isinstance((value := getattr(choice.delta, key, None)), str) and value),
+                        "",
+                    )
+                    if reasoning_piece:
+                        record_material_live_chunk("thinking", reasoning_piece)
+                        await report("analyzing", "已收到模型分析增量，正在识别页面和布局…", 45)
+                        await flush_material_live_stream()
                     if choice.finish_reason == "length":
                         raise MaterialRecognitionError("图片识别结果超出模型输出预算，请减少截图内容后重试。")
                     if choice.finish_reason == "content_filter":
                         raise MaterialRecognitionError("识图模型拒绝了本次请求，请核对材料或更换识图模型。")
                     if choice.delta.content:
                         collect(choice.delta.content)
+                        record_material_live_chunk("output", choice.delta.content)
                         await report("receiving", "已收到模型识别结果，正在接收完整内容…", 70)
+                        await flush_material_live_stream()
     logger.info("截图模型响应完成：session=%s provider=%s chars=%d elapsed=%.1fs",
                 session_id, settings.model_provider, size, monotonic() - started)
     return "".join(parts)
@@ -406,19 +426,20 @@ async def recognize_requirement_images(
             await on_progress("repairing", "识别结果结构不完整，正在进行一次纯文本修复…", 90)
         try:
             async with asyncio.timeout(active.material_model_total_timeout_seconds):
-                if is_subagent:
-                    repaired = await astream_primary_text_model(
-                        active,
-                        system_prompt=_SYSTEM_PROMPT + "\n本轮只修复上轮文本结构。",
-                        user_prompt=_repair_prompt(raw, error),
-                        max_tokens=_output_max_tokens(active),
-                        timeout_seconds=active.material_model_timeout_seconds,
-                        max_chars=_MAX_TEXT_CHARS,
-                        disable_thinking=True,
-                    )
-                else:
-                    repaired = await _stream_text(active, [], session_id, repair_prompt=_repair_prompt(raw, error),
-                                                 on_progress=on_progress)
+                with material_live_section("结构修复"):
+                    if is_subagent:
+                        repaired = await astream_primary_text_model(
+                            active,
+                            system_prompt=_SYSTEM_PROMPT + "\n本轮只修复上轮文本结构。",
+                            user_prompt=_repair_prompt(raw, error),
+                            max_tokens=_output_max_tokens(active),
+                            timeout_seconds=active.material_model_timeout_seconds,
+                            max_chars=_MAX_TEXT_CHARS,
+                            disable_thinking=True,
+                        )
+                    else:
+                        repaired = await _stream_text(active, [], session_id, repair_prompt=_repair_prompt(raw, error),
+                                                     on_progress=on_progress)
             evidence = _parse_candidate(repaired)
         except MaterialRecognitionError:
             raise

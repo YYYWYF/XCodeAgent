@@ -766,6 +766,51 @@ class MaterialSubagentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("summarizing", progress_phases)
         self.assertTrue(result["entries"][0]["observations"])
 
+    async def test_ag_ui_material_stream_emits_live_thinking_and_output_in_progress_only(self) -> None:
+        """/requirement-materials/run 进行中推送实时思考与输出尾流，完成后不污染正式识别结果。"""
+        settings = _subagent_settings()
+        md_raw = "# 排期台\n\n按团队展示月度排期。\n".encode("utf-8")
+        payload = {
+            "threadId": "mat-live-1",
+            "runId": "run-live-1",
+            "forwardedProps": {
+                "requirementFile": {
+                    "kind": "document",
+                    "name": "排期.md",
+                    "mediaType": "text/markdown",
+                    "data": base64.b64encode(md_raw).decode("ascii"),
+                }
+            },
+        }
+
+        class _ThinkingAndTextModel:
+            """先吐思考增量再吐正式 JSON，验证 AG-UI 快照完整携带 liveOutput。"""
+
+            async def astream(self, messages):
+                yield AIMessageChunk(content="", additional_kwargs={"reasoning_content": "先分析排期总表核心模块。"})
+                yield AIMessageChunk(content=_valid_doc_result_json(), response_metadata={"finish_reason": "stop"})
+
+        events = []
+        with patch("app.services.material_subagent_recognition.create_chat_model", return_value=_ThinkingAndTextModel()):
+            async for frame in build_requirement_material_stream(payload=payload, settings=settings):
+                for line in frame.splitlines():
+                    if line.startswith("data: "):
+                        events.append(json.loads(line[6:]))
+
+        live_snapshots = [
+            event["snapshot"]["requirementMaterial"]["liveOutput"]
+            for event in events
+            if event["type"] == "STATE_SNAPSHOT"
+            and event["snapshot"]["requirementMaterial"].get("status") == "in_progress"
+            and event["snapshot"]["requirementMaterial"].get("liveOutput")
+        ]
+        self.assertTrue(live_snapshots, "进行中快照应携带 liveOutput 尾流")
+        self.assertTrue(any("先分析排期总表核心模块" in item["thinkingTail"] for item in live_snapshots))
+        self.assertTrue(any(item["outputChars"] > 0 and "排期总表" in item["outputTail"] for item in live_snapshots))
+        final_result = events[-1]["result"]["requirementMaterial"]
+        self.assertEqual(final_result["status"], "completed")
+        self.assertNotIn("liveOutput", final_result)
+
 
 if __name__ == "__main__":
     unittest.main()

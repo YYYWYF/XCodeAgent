@@ -7,6 +7,7 @@ import type {
   RequirementMaterialEntry
 } from '../typings'
 import { createMaterialAgent, readLocalFileBase64 } from './requirementMaterials'
+import { readMaterialLiveOutput, type MaterialLiveOutput } from './requirementMaterialLiveOutput'
 
 export const MAX_REQUIREMENT_FILE_BYTES = 16 * 1024 * 1024
 export const REQUIREMENT_DOCUMENT_ACCEPT = '.docx,.md,.zip'
@@ -29,6 +30,7 @@ export type RequirementMaterialMergeResult = {
 type FilePayload = {
   status: 'in_progress' | 'completed' | 'failed'
   progress?: { message?: string }
+  liveOutput?: unknown
   entries?: unknown
   description?: unknown
   error?: { message?: string }
@@ -62,14 +64,19 @@ function readFilePayload(snapshot: unknown): FilePayload | undefined {
   return value && ['in_progress', 'completed', 'failed'].includes(value.status) ? value : undefined
 }
 
-/** 订阅独立材料 AG-UI 运行，实时进度和最终结果使用同一官方事件流。 */
-function materialSubscriber(onProgress: ((message: string) => void) | undefined, receive: (payload: FilePayload) => void): AgentSubscriber {
+/** 订阅独立材料 AG-UI 运行，实时进度、模型尾流和最终结果使用同一官方事件流。 */
+function materialSubscriber(
+  onProgress: ((message: string, liveOutput?: MaterialLiveOutput) => void) | undefined,
+  receive: (payload: FilePayload) => void
+): AgentSubscriber {
   return {
     onStateSnapshotEvent: ({ event }) => {
       const payload = readFilePayload(event.snapshot)
       if (!payload) return
       receive(payload)
-      if (payload.status === 'in_progress' && payload.progress?.message) onProgress?.(payload.progress.message)
+      if (payload.status === 'in_progress' && payload.progress?.message) {
+        onProgress?.(payload.progress.message, readMaterialLiveOutput(payload.liveOutput))
+      }
     }
   }
 }
@@ -78,7 +85,7 @@ function materialSubscriber(onProgress: ((message: string) => void) | undefined,
 async function runFileOperation(
   forwardedProps: Record<string, unknown>,
   signal: AbortSignal,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string, liveOutput?: MaterialLiveOutput) => void
 ): Promise<FilePayload> {
   signal.throwIfAborted()
   const agent = createMaterialAgent()
@@ -99,7 +106,7 @@ export async function recognizeRequirementFile(
   file: File,
   kind: 'document' | 'html',
   signal: AbortSignal,
-  onProgress: (message: string) => void
+  onProgress: (message: string, liveOutput?: MaterialLiveOutput) => void
 ): Promise<RequirementFileEvidence> {
   const mediaType = requirementFileMediaType(file, kind)
   if (!mediaType || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
@@ -132,7 +139,7 @@ export async function mergeRequirementMaterials(
   description: string,
   materials: RequirementMergeMaterial[],
   signal: AbortSignal,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string, liveOutput?: MaterialLiveOutput) => void
 ): Promise<RequirementMaterialMergeResult> {
   if (!materials.length) throw new Error('请先添加并成功识别材料。')
   const payload = await runFileOperation({ requirementMaterialMerge: { description, materials } }, signal, onProgress)

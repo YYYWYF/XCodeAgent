@@ -1844,3 +1844,105 @@ test('停止当前材料后仍继续已开始的识别队列', async () => {
     services.restore()
   }
 })
+
+test('识别进行中模型思考与输出默认折叠，点击可展开查看并在结束后自动清理', async () => {
+  let root: ReactTestRenderer | undefined
+  const draft: RequirementFileDraft = {
+    id: 'live-file',
+    file: { name: '排期原型.html' } as File,
+    kind: 'html',
+    status: 'recognizing'
+  }
+  const liveOutput = {
+    thinkingChars: 14,
+    outputChars: 24,
+    thinkingTail: '先梳理页面顶部指标卡与甘特时间线。',
+    outputTail: '{"observations":"展示团队排期总表"}',
+    truncatedThinking: false,
+    truncatedOutput: false,
+    streamKind: 'output' as const
+  }
+  const actions = { onStart: () => {}, onStop: () => {}, onRemove: () => {} }
+  try {
+    await act(async () => {
+      root = create(<MaterialFileRow {...actions} draft={draft} progress="正在识别材料，已完成 1/3 段…" liveOutput={liveOutput} />)
+    })
+    const toggle = root!.root.find((item) => item.type === 'button' && item.props.className?.includes('requirement-material-live-toggle'))
+    assert.equal(toggle.props['aria-expanded'], false, '模型思考与输出面板默认必须折叠')
+    assert.equal(root!.root.findAllByType('pre').length, 0, '折叠时不渲染模型正文 pre')
+    const collapsedMarkup = JSON.stringify(root!.toJSON())
+    assert.match(collapsedMarkup, /查看模型内容/)
+    assert.match(collapsedMarkup, /14 字/)
+    assert.match(collapsedMarkup, /24 字/)
+
+    await act(async () => { toggle.props.onClick() })
+    assert.equal(toggle.props['aria-expanded'], true, '点击后展开模型内容面板')
+    const blocks = root!.root.findAllByType('pre')
+    assert.equal(blocks.length, 2)
+    assert.equal(blocks[0].children.join(''), liveOutput.thinkingTail)
+    assert.equal(blocks[1].children.join(''), liveOutput.outputTail)
+
+    await act(async () => { toggle.props.onClick() })
+    assert.equal(toggle.props['aria-expanded'], false, '再次点击收起模型内容面板')
+    assert.equal(root!.root.findAllByType('pre').length, 0)
+
+    await act(async () => {
+      root!.update(<MaterialFileRow {...actions} draft={{ ...draft, status: 'recognized', evidence: { entries } }} liveOutput={liveOutput} />)
+    })
+    assert.equal(
+      root!.root.findAll((item) => item.type === 'button' && item.props.className?.includes('requirement-material-live-toggle')).length,
+      0,
+      '识别完成后自动移除进行中模型内容折叠面板'
+    )
+  } finally {
+    if (root) await act(async () => root!.unmount())
+  }
+})
+
+test('文件识别 AG-UI 流把 STATE_SNAPSHOT 中的 liveOutput 透传给进度回调', async () => {
+  const restoreDom = installRendererDom()
+  const originalFetch = globalThis.fetch
+  const originalFileReader = globalThis.FileReader
+  const captured: Array<{ message: string; liveOutput?: unknown }> = []
+  globalThis.FileReader = class {
+    result: string | ArrayBuffer | null = null
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    /** 返回固定 base64 编码，不访问真实本地磁盘。 */
+    readAsDataURL(): void {
+      this.result = 'data:text/html;base64,PG1haW4+SGVsbG88L21haW4+'
+      this.onload?.()
+    }
+  } as unknown as typeof FileReader
+  globalThis.fetch = (async () => new Response([
+    { type: 'RUN_STARTED', threadId: 'live-t', runId: 'live-r' },
+    { type: 'STATE_SNAPSHOT', snapshot: { requirementMaterial: {
+      status: 'in_progress',
+      progress: { stage: 'segment', message: '正在识别材料，已完成 1/3 段…', percent: 40 },
+      liveOutput: { thinkingChars: 8, outputChars: 12, thinkingTail: '正在分析交互事件', outputTail: '{"observations":"ok"}', streamKind: 'output' }
+    } } },
+    { type: 'STATE_SNAPSHOT', snapshot: { requirementMaterial: { status: 'completed', entries } } },
+    { type: 'RUN_FINISHED', threadId: 'live-t', runId: 'live-r', result: { requirementMaterial: { status: 'completed', entries } } }
+  ].map((item) => `data: ${JSON.stringify(item)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })) as typeof fetch
+  try {
+    const file = { name: 'proto.html', type: 'text/html', size: 16 } as File
+    await recognizeRequirementFile(file, 'html', new AbortController().signal, (message, liveOutput) => {
+      captured.push({ message, liveOutput })
+    })
+    assert.equal(captured.length, 1)
+    assert.equal(captured[0].message, '正在识别材料，已完成 1/3 段…')
+    assert.deepEqual(captured[0].liveOutput, {
+      thinkingChars: 8,
+      outputChars: 12,
+      thinkingTail: '正在分析交互事件',
+      outputTail: '{"observations":"ok"}',
+      truncatedThinking: false,
+      truncatedOutput: false,
+      streamKind: 'output'
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+    globalThis.FileReader = originalFileReader
+    restoreDom()
+  }
+})
