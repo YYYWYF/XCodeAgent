@@ -15,7 +15,7 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.domain.application_lifecycle import ApplicationLifecycle
 from app.protocols.workflow.run_control import workflow_run_registry
 from app.services.requirement_document_archive import safe_virtual_path
-from app.services.requirement_document_formats import _decode_html, parse_document, parse_html
+from app.services.requirement_document_formats import _decode_html, parse_document, parse_html, render_docx_markdown
 from app.services.requirement_document_parser import MAX_MATERIAL_FILE_BYTES
 from app.services.requirement_material_images import (
     _StoredImage, _directory_identities, _safe_read, read_requirement_image,
@@ -188,6 +188,9 @@ def _read_document(root: Path, record: RequirementDocumentRecord) -> dict[str, A
     elif PurePosixPath(record.name).suffix.lower() == ".md":
         # 原文按字节解码，保留 CRLF；提取文本是供模型阅读的带位置版本。
         result["content"] = raw.decode("utf-8-sig")
+    elif PurePosixPath(record.name).suffix.lower() == ".docx":
+        # 将 Word 标题、段落、列表与表格还原为无机器标号的易读 Markdown 原文。
+        result["content"] = render_docx_markdown(raw)
     return result
 
 
@@ -236,8 +239,15 @@ def browse_requirement_materials(workspace: str, application_id: str, material_i
             if (image["mediaType"] != record.media_type or
                     hashlib.sha256(base64.b64decode(image["data"], validate=True)).hexdigest() != record.sha256):
                 raise ValueError("截图原文件与当前材料身份不一致。")
-            material = {**_metadata(record), "dataUrl": f"data:{image['mediaType']};base64,{image['data']}",
-                        "extractedText": record.observations, "visualNotes": record.visual_notes}
+            material = {
+                **_metadata(record),
+                "dataUrl": f"data:{image['mediaType']};base64,{image['data']}",
+                "extractedText": record.observations,
+                "observations": record.observations,
+                "visualNotes": record.visual_notes,
+                "pageName": record.page_name,
+                **({"recognition": record.recognition} if record.recognition else {}),
+            }
         return validated_result({"material": material})
     except FileNotFoundError:
         raise ValueError("该材料的本地原文件不存在，无法查看内容。") from None

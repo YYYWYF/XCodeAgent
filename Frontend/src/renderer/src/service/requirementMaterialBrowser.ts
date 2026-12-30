@@ -26,6 +26,8 @@ export type RequirementMaterialContent = RequirementMaterialMetadata & {
   dataUrl?: string
   observations?: string
   visualNotes?: string
+  pageName?: string
+  recognition?: Record<string, unknown>
   previewHtml?: string
   /** 剥离脚本后的 HTML 静态预览是否包含可见正文；false 表示依赖脚本动态渲染。 */
   previewHasContent?: boolean

@@ -310,17 +310,72 @@ class ApplicationCreationMaterialTests(unittest.TestCase):
         self.assertEqual(before, {path: path.read_bytes() for path in self.target.rglob("*") if path.is_file()})
         self.assertEqual(requirement_material_capabilities()["browser"]["actions"], ["list", "read"])
 
-    def test_browser_reads_docx_as_static_extracted_text_without_binary_or_model(self) -> None:
-        """DOCX 复用当前静态解析器返回可读文本，不把二进制伪装成原文。"""
+    def test_browser_reads_docx_as_markdown_content_without_binary_or_model(self) -> None:
+        """DOCX 在不调用模型的前提下把标题、列表与表格还原为可读 Markdown 原文，且不暴露二进制字节。"""
         output = BytesIO()
+        doc_xml = (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>系统概述</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>需求段落</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+            '<w:r><w:t>支持按周排期</w:t></w:r></w:p>'
+            '<w:tbl>'
+            '<w:tr><w:tc><w:p><w:r><w:t>角色</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>权限</w:t></w:r></w:p></w:tc></w:tr>'
+            '<w:tr><w:tc><w:p><w:r><w:t>管理员</w:t></w:r></w:p></w:tc>'
+            '<w:tc><w:p><w:r><w:t>编辑|导出</w:t></w:r></w:p></w:tc></w:tr>'
+            '</w:tbl>'
+            '</w:body></w:document>'
+        )
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as package:
-            package.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>需求段落</w:t></w:r></w:p></w:body></w:document>')
+            package.writestr("word/document.xml", doc_xml)
         self.create([_file("需求.docx", output.getvalue())])
         item = self.browse()[-1]["result"]["requirementMaterialBrowser"]["materials"][0]
         material = self.browse("read", materialId=item["materialId"])[-1]["result"]["requirementMaterialBrowser"]["material"]
-        self.assertIn("[段落 1] 需求段落", material["extractedText"])
-        self.assertNotIn("content", material)
+        self.assertIn("[段落 2] 需求段落", material["extractedText"])
+        self.assertIn("# 系统概述", material["content"])
+        self.assertIn("需求段落", material["content"])
+        self.assertIn("- 支持按周排期", material["content"])
+        self.assertIn("| 角色 | 权限 |", material["content"])
+        self.assertIn("| 管理员 | 编辑\\|导出 |", material["content"])
+        self.assertNotIn("PK\x03\x04", material["content"])
         self.assertEqual(material["issues"], [])
+
+    def test_browser_reads_image_with_recognition_and_page_name(self) -> None:
+        """浏览截图材料时返回原图 Data URL 与新建应用阶段的润色识别结果。"""
+        from PIL import Image
+        with Image.new("RGB", (128, 128), "white") as img, BytesIO() as buf:
+            img.save(buf, format="PNG")
+            png = buf.getvalue()
+        image_request = {
+            "name": "甘特排期.png",
+            "pageName": "研发排期台",
+            "observations": "截图展示甘特图排期看板，支持新建需求和抽屉查看详情。",
+            "visualNotes": "浅色顶栏配白色表格主区。",
+            "recognition": {
+                "pages": [{
+                    "visible_information": ["需求编号", "排期周期"],
+                    "visible_controls": ["新建需求", "导出"],
+                }],
+            },
+            "image": {
+                "mediaType": "image/png",
+                "data": base64.b64encode(png).decode("ascii"),
+            },
+        }
+        initialize_application(
+            str(self.target), application_id="application-materials", application_name="材料创建测试",
+            configuration=self.configuration, thread_id="thread-materials",
+            requirement_images=[image_request],
+        )
+        item = self.browse()[-1]["result"]["requirementMaterialBrowser"]["materials"][0]
+        material = self.browse("read", materialId=item["materialId"])[-1]["result"]["requirementMaterialBrowser"]["material"]
+        self.assertEqual(material["kind"], "image")
+        self.assertTrue(material["dataUrl"].startswith("data:image/png;base64,"))
+        self.assertEqual(material["pageName"], "研发排期台")
+        self.assertEqual(material["observations"], "截图展示甘特图排期看板，支持新建需求和抽屉查看详情。")
+        self.assertEqual(material["visualNotes"], "浅色顶栏配白色表格主区。")
+        self.assertEqual(material["recognition"]["pages"][0]["visible_controls"], ["新建需求", "导出"])
 
     def test_browser_rejects_damaged_manifest_and_symlinked_application_identity(self) -> None:
         """清单损坏、生命周期链接和工作区别名必须明确失败而非返回空材料。"""

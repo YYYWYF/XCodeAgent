@@ -210,6 +210,86 @@ def _parse_docx(raw: bytes) -> ParsedContent:
     return ParsedContent(buffer.text(), issues)
 
 
+def _markdown_table_cell(text: str) -> str:
+    """转义 Markdown 表格单元内的竖线并折叠换行为 <br/>，保持单行表格语法有效。"""
+    escaped = text.replace("|", "\\|")
+    return "<br/>".join(line.strip() for line in escaped.splitlines() if line.strip())
+
+
+def _render_docx_table_markdown(table: ET.Element, relationships: dict[str, tuple[str, bool]]) -> str:
+    """将 Word 表格转换为标准 Markdown 表格，供只读原文面板清晰展示。"""
+    rows: list[list[str]] = []
+    for row in table.findall(f"{_W}tr"):
+        cells: list[str] = []
+        for cell in row.findall(f"{_W}tc"):
+            paragraphs: list[str] = []
+            for paragraph in cell.iter(f"{_W}p"):
+                text, _ = _paragraph_text(paragraph, relationships)
+                if text:
+                    paragraphs.append(text)
+            cells.append(_markdown_table_cell("\n".join(paragraphs)))
+        if any(cells):
+            rows.append(cells)
+    if not rows:
+        return ""
+    width = max(len(row) for row in rows)
+    padded = [row + [""] * (width - len(row)) for row in rows]
+    header = "| " + " | ".join(padded[0]) + " |"
+    divider = "| " + " | ".join("---" for _ in range(width)) + " |"
+    body_lines = ["| " + " | ".join(row) + " |" for row in padded[1:]]
+    return "\n".join([header, divider, *body_lines])
+
+
+def render_docx_markdown(raw: bytes) -> str:
+    """按原文档顺序将 DOCX 标题、段落、列表与表格还原为易读 Markdown 原文。"""
+    try:
+        with zipfile.ZipFile(BytesIO(raw)) as package:
+            names = [entry.filename.casefold() for entry in package.infolist()]
+            if len(names) != len(set(names)):
+                raise ValueError("DOCX 包含重复部件，无法安全解析。")
+            document = _xml(_docx_part(package, "word/document.xml"), "DOCX 主文档")
+            relationships = _relationships(package)
+    except ValueError:
+        raise
+    except (zipfile.BadZipFile, OSError, EOFError):
+        raise ValueError("DOCX 文件损坏或格式无效。") from None
+    body = document.find(f"{_W}body")
+    if body is None:
+        raise ValueError("DOCX 缺少正文。")
+    buffer = _ContentBuffer()
+    previous_was_list = False
+    for child in body:
+        if child.tag == f"{_W}p":
+            text, _ = _paragraph_text(child, relationships)
+            if not text:
+                continue
+            heading = _heading_level(child)
+            is_list = child.find(f"{_W}pPr/{_W}numPr") is not None
+            if heading:
+                if buffer.size:
+                    buffer.append("")
+                buffer.append(f"{'#' * heading} {text}")
+                previous_was_list = False
+            elif is_list:
+                if buffer.size and not previous_was_list:
+                    buffer.append("")
+                buffer.append(f"- {text}")
+                previous_was_list = True
+            else:
+                if buffer.size:
+                    buffer.append("")
+                buffer.append(text)
+                previous_was_list = False
+        elif child.tag == f"{_W}tbl":
+            table_md = _render_docx_table_markdown(child, relationships)
+            if table_md:
+                if buffer.size:
+                    buffer.append("")
+                buffer.append(table_md)
+                previous_was_list = False
+    return buffer.text()
+
+
 _MARKDOWN_LINE_ENDINGS = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85  ]")
 
 

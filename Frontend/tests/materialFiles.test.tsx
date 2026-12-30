@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { useState, type ReactElement } from 'react'
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
-import { Button, Input, Modal, Typography } from 'antd'
+import { Button, Input, Modal, Typography, message } from 'antd'
 import { InfoCircleOutlined } from '@ant-design/icons'
 import rendererHtml from '../src/renderer/index.html?raw'
 import { MaterialFileRow, MaterialImageRow } from '../src/renderer/src/components/RequirementDescriptionEditor/MaterialEvidence'
@@ -258,46 +258,146 @@ test('设计阶段产物目录树的状态文案前展示与开发阶段一致�
   }
 })
 
-test('脚本动态渲染的空壳 HTML 不渲染空白灰色 iframe，改为直接展示说明、已识别摘要与静态提取文本', async () => {
+test('需求材料面板按「识别结果 / 原始内容」双 Tab 展示 Word、HTML 源码与截图，屏蔽内部路径和机器标签', async () => {
   const { default: RequirementMaterialPanel } = await import(
     '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/RequirementMaterialPanel'
   )
-  const metadata = {
-    materialId: 'c'.repeat(64),
-    name: '排期台.html',
-    kind: 'html' as const,
-    mediaType: 'text/html',
-    relativePath: `inputs/materials/${'d'.repeat(64)}/排期台.html`,
-    size: 120
-  }
-  const services = installServices(() => ({
-    requirementMaterialBrowser: {
-      status: 'completed',
-      material: {
-        ...metadata,
-        extractedText: '[行 11] script 排期台静态提取',
-        issues: ['包含 1 个脚本，仅分析静态线索'],
-        observations: '单文件排期台原型，含甘特图和右侧详情抽屉。',
-        visualNotes: '浅灰蓝底、白色面板、100vh 五段布局。',
-        content: '<html><body><div class="app"></div><script>mount()</script></body></html>',
-        previewHtml: '<html><body><div class="app"></div></body></html>',
-        previewHasContent: false
+  const htmlId = 'c'.repeat(64)
+  const docxId = 'e'.repeat(64)
+  const imageId = 'f'.repeat(64)
+  const htmlSource = '<html>\n<body>\n  <div class="app"></div>\n  <script>mount()</script>\n</body>\n</html>'
+  const materials: Record<string, Record<string, unknown>> = {
+    [htmlId]: {
+      materialId: htmlId,
+      name: '排期台.html',
+      kind: 'html',
+      mediaType: 'text/html',
+      relativePath: `inputs/materials/${'d'.repeat(64)}/排期台.html`,
+      size: 120,
+      extractedText: '[行 11] script 排期台静态提取',
+      issues: ['包含 1 个脚本，仅分析静态线索'],
+      observations: '单文件排期台原型，含甘特图和右侧详情抽屉。',
+      visualNotes: '浅灰蓝底、白色面板、100vh 五段布局。',
+      content: htmlSource,
+      previewHtml: '<html><body><div class="app"></div></body></html>',
+      previewHasContent: false
+    },
+    [docxId]: {
+      materialId: docxId,
+      name: '需求说明.docx',
+      kind: 'document',
+      mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      relativePath: `inputs/materials/${'a'.repeat(64)}/需求说明.docx`,
+      size: 256,
+      extractedText: '[段落 1] 需求说明正文',
+      issues: ['DOCX 已忽略 1 个批注'],
+      observations: '涵盖研发排期、需求池与资源负载统计三大核心模块。',
+      visualNotes: '',
+      content: '# 系统概述\n\n- 支持按周排期\n\n| 角色 | 权限 |\n| --- | --- |\n| 管理员 | 编辑 |'
+    },
+    [imageId]: {
+      materialId: imageId,
+      name: '排期截图.png',
+      kind: 'image',
+      mediaType: 'image/png',
+      relativePath: `inputs/materials/${'b'.repeat(64)}/排期截图.png`,
+      size: 512,
+      dataUrl: 'data:image/png;base64,aW1hZ2U=',
+      pageName: '研发排期台',
+      extractedText: '截图默认摘要',
+      observations: '截图展示甘特图排期看板，包含新建与筛选操作。',
+      visualNotes: '浅色顶栏与高密度表格。',
+      recognition: {
+        pages: [{
+          visible_information: ['需求编号', '排期周期'],
+          visible_controls: ['新建需求', '导出']
+        }]
       }
     }
-  }))
+  }
+  const services = installServices((props) => {
+    const id = (props.requirementMaterialBrowser as { materialId: string }).materialId
+    return { requirementMaterialBrowser: { status: 'completed', material: materials[id] } }
+  })
+  const copiedValues: string[] = []
+  const targetWindow = ((globalThis as { window?: Record<string, unknown> }).window ?? {})
+  const previousStudio = targetWindow.devAgentStudio
+  targetWindow.devAgentStudio = { clipboard: { writeText: async (text: string) => { copiedValues.push(text) } } }
+  const origSuccess = message.success
+  ;(message as unknown as { success: () => void }).success = () => undefined
   let root: ReactTestRenderer | undefined
   try {
+    // 1. HTML：默认看「识别结果」，无哈希路径、无动态提示、无 iframe、无 [行 11]；切到「HTML 源码」可看完整源码并一键复制。
     await act(async () => {
-      root = create(<RequirementMaterialPanel applicationId="app" workspaceRoot="/tmp/ws" materialId={metadata.materialId} />)
+      root = create(<RequirementMaterialPanel applicationId="app" workspaceRoot="/tmp/ws" materialId={htmlId} />)
     })
     for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(root!.root.findAllByType('iframe').length, 0, '空壳脚本 HTML 不再渲染空白 iframe')
-    const rendered = JSON.stringify(root!.toJSON())
-    assert.match(rendered, /依赖脚本动态渲染/)
-    assert.match(rendered, /单文件排期台原型/)
-    assert.match(rendered, /100vh 五段布局/)
-    assert.match(rendered, /排期台静态提取/)
+    assert.equal(root!.root.findAllByType('iframe').length, 0)
+    const htmlRecognition = JSON.stringify(root!.toJSON())
+    assert.match(htmlRecognition, /单文件排期台原型/)
+    assert.match(htmlRecognition, /100vh 五段布局/)
+    assert.doesNotMatch(htmlRecognition, /inputs\/materials/, '不向用户展示内部哈希路径')
+    assert.doesNotMatch(htmlRecognition, /材料解析提示|依赖脚本动态渲染/, '不展示技术告警框')
+    assert.doesNotMatch(htmlRecognition, /排期台静态提取/, '默认识别结果不混入机器提取标签')
+    // 1b. HTML「页面预览」Tab 使用独立离线沙盒 iframe（不含 allow-same-origin），支持全屏切换。
+    const { injectHtmlSandboxPrelude, MATERIAL_HTML_FRAME_URL } = await import(
+      '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/materialHtmlSandbox'
+    )
+    const preparedDoc = injectHtmlSandboxPrelude(
+      '<!DOCTYPE html><html><head><meta http-equiv="refresh" content="0;url=https://evil.example"><title>demo</title></head><body><script>localStorage.getItem("k")</script></body></html>',
+      'test-nonce-123456'
+    )
+    assert.ok(preparedDoc.startsWith('<!DOCTYPE html>'), '注入离线沙盒头部后保留 DOCTYPE 与标准模式')
+    assert.match(preparedDoc, /connect-src 'none'/, '注入严格离线 CSP 阻断网络请求')
+    assert.match(preparedDoc, /localStorage/, '注入内存存储兜底避免不透明沙盒报错')
+    assert.doesNotMatch(preparedDoc, /http-equiv="refresh"/i, '移除 meta refresh 跳转标签')
+
+    const previewTab = root!.root.findAllByType('button').find((btn) => btn.props.children === '页面预览')!
+    await act(async () => { previewTab.props.onClick() })
+    const previewIframe = root!.root.findByType('iframe')
+    assert.ok(String(previewIframe.props.src).startsWith(`${MATERIAL_HTML_FRAME_URL}#nonce=`))
+    assert.equal(previewIframe.props.sandbox, 'allow-scripts allow-forms', '沙盒绝不开启 allow-same-origin / allow-popups / allow-top-navigation')
+    const fullscreenButton = root!.root.findAllByType(Button).find((btn) => String(btn.props.children).includes('全屏预览'))!
+    await act(async () => { fullscreenButton.props.onClick() })
+    assert.ok(JSON.stringify(root!.toJSON()).includes('is-fullscreen'))
+
+    const sourceTab = root!.root.findAllByType('button').find((btn) => btn.props.children === 'HTML 源码')!
+    await act(async () => { sourceTab.props.onClick() })
+    assert.equal(root!.root.findByType('pre').props.children, htmlSource)
+    const copyButton = root!.root.findAllByType(Button).find((btn) => String(btn.props.children).includes('复制源码'))!
+    await act(async () => { copyButton.props.onClick() })
+    assert.deepEqual(copiedValues, [htmlSource])
+
+    // 2. Word (.docx)：默认看「识别结果」，切换材料自动重置回「识别结果」，切到「文档原文」渲染还原的 Markdown。
+    await act(async () => {
+      root!.update(<RequirementMaterialPanel applicationId="app" workspaceRoot="/tmp/ws" materialId={docxId} />)
+    })
+    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
+    const docxRecognition = JSON.stringify(root!.toJSON())
+    assert.match(docxRecognition, /涵盖研发排期/)
+    assert.doesNotMatch(docxRecognition, /DOCX 已忽略|\[段落 1\]/)
+    const docTab = root!.root.findAllByType('button').find((btn) => btn.props.children === '文档原文')!
+    await act(async () => { docTab.props.onClick() })
+    const docxOriginal = JSON.stringify(root!.toJSON())
+    assert.match(docxOriginal, /系统概述/)
+    assert.match(docxOriginal, /支持按周排期/)
+    assert.match(docxOriginal, /管理员/)
+
+    // 3. 截图：默认看「原图」，切到「识别结果」展示参考页面名、摘要与结构化明细。
+    await act(async () => {
+      root!.update(<RequirementMaterialPanel applicationId="app" workspaceRoot="/tmp/ws" materialId={imageId} />)
+    })
+    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(root!.root.findByType('img').props.src, 'data:image/png;base64,aW1hZ2U=')
+    const imgRecognitionTab = root!.root.findAllByType('button').find((btn) => btn.props.children === '识别结果')!
+    await act(async () => { imgRecognitionTab.props.onClick() })
+    const imgRecognition = JSON.stringify(root!.toJSON())
+    assert.match(imgRecognition, /研发排期台/)
+    assert.match(imgRecognition, /截图展示甘特图排期看板/)
+    assert.match(imgRecognition, /新建需求、导出/)
   } finally {
+    ;(message as unknown as { success: typeof origSuccess }).success = origSuccess
+    targetWindow.devAgentStudio = previousStudio
     if (root) await act(async () => root!.unmount())
     services.restore()
   }

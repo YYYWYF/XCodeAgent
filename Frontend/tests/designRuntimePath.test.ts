@@ -12,6 +12,10 @@ assert.equal(
   resolveDesignRuntimeFile('devagentstudio-design://runtime/antd5-runtime.js', '/bundle'),
   join('/bundle', 'antd5-runtime.js')
 )
+assert.equal(
+  resolveDesignRuntimeFile('devagentstudio-design://runtime/material-html-frame.html', '/bundle'),
+  join('/bundle', 'material-html-frame.html')
+)
 assert.equal(resolveDesignRuntimeFile('devagentstudio-design://runtime/secret.txt', '/bundle'), null)
 assert.equal(resolveDesignRuntimeFile('devagentstudio-design://runtime/../secret.txt', '/bundle'), null)
 assert.equal(resolveDesignRuntimeFile('devagentstudio-design://other/design-frame.html', '/bundle'), null)

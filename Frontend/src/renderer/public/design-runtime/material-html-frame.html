@@ -1,0 +1,62 @@
+<!doctype html>
+<!--
+  需求材料 HTML 原型的离线沙盒宿主文档。
+
+  通过独立协议 devagentstudio-design://runtime/material-html-frame.html 加载，
+  搭配 iframe sandbox="allow-scripts allow-forms"（不含 allow-same-origin、
+  allow-popups、allow-top-navigation、allow-modals、allow-downloads）：
+  1. 不继承主窗口 index.html 的 script-src 'self'，允许原型自带的内联脚本渲染交互界面；
+  2. 独立声明严格离线 CSP，彻底阻断外部脚本、样式、字体及一切 fetch/XHR/WebSocket 请求；
+  3. 仅接受带匹配 nonce 的父窗口 postMessage，再以 document.open/write/close 渲染原型。
+-->
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #ffffff; }
+</style>
+</head>
+<body>
+<script>
+  (function () {
+    'use strict';
+    var rawNonce = new URLSearchParams(window.location.hash.slice(1)).get('nonce') || '';
+    var nonce = /^[a-zA-Z0-9_-]{8,64}$/.test(rawNonce) ? rawNonce : '';
+    var rendered = false;
+
+    /** 向父窗口发送沙盒就绪信号。 */
+    function reportReady() {
+      if (!nonce) return;
+      window.parent.postMessage({ type: 'material-html-frame-ready', nonce: nonce }, '*');
+    }
+
+    /** 接收父窗口传入的预处理 HTML，并在当前隔离文档中渲染。 */
+    window.addEventListener('message', function (event) {
+      if (event.source !== window.parent) return;
+      var data = event.data || {};
+      if (!nonce || data.nonce !== nonce) return;
+      if (data.type === 'material-html-frame-ping') {
+        reportReady();
+        return;
+      }
+      if (data.type !== 'material-html-render' || rendered) return;
+      rendered = true;
+      var html = typeof data.html === 'string' ? data.html : '';
+      try {
+        document.open();
+        document.write(html);
+        document.close();
+        window.parent.postMessage({ type: 'material-html-rendered', nonce: nonce, ok: true }, '*');
+      } catch (err) {
+        var msg = (err && err.message) ? err.message : String(err);
+        window.parent.postMessage({ type: 'material-html-rendered', nonce: nonce, ok: false, error: msg }, '*');
+      }
+    });
+
+    reportReady();
+  })();
+</script>
+</body>
+</html>
