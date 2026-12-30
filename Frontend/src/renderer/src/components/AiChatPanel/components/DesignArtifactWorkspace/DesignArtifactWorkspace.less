@@ -546,6 +546,154 @@
     background: color-mix(in srgb, var(--wb-accent) 44%, transparent);
   }
 }
+.@{class-prefix}-requirement-material-source-explorer {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  min-width: 0;
+  height: clamp(520px, calc(100vh - 255px), 780px);
+  border: 1px solid var(--wb-border);
+  border-radius: 10px;
+  background: var(--wb-canvas);
+  overflow: hidden;
+}
+.@{class-prefix}-requirement-material-source-tree {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--wb-border);
+  background: var(--wb-surface-subtle);
+}
+.@{class-prefix}-requirement-material-source-tree-header {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--wb-border);
+  color: var(--wb-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.@{class-prefix}-requirement-material-source-tree-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 6px 4px;
+  overflow: auto;
+  scrollbar-color: auto;
+  scrollbar-width: auto;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  &::-webkit-scrollbar-button {
+    display: none;
+  }
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  &::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--wb-accent) 24%, transparent);
+  }
+}
+.@{class-prefix}-requirement-material-tree-folder,
+.@{class-prefix}-requirement-material-tree-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-text-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--wb-surface-hover);
+    color: var(--wb-text);
+  }
+
+  .anticon {
+    flex: 0 0 auto;
+    font-size: 13px;
+  }
+}
+.@{class-prefix}-requirement-material-tree-caret {
+  display: inline-flex;
+  width: 12px;
+  justify-content: center;
+  color: var(--wb-text-tertiary);
+
+  .anticon {
+    font-size: 10px;
+  }
+}
+.@{class-prefix}-requirement-material-tree-file.@{class-prefix}-is-active {
+  background: var(--wb-accent-soft);
+  color: var(--wb-accent);
+  font-weight: 500;
+}
+.@{class-prefix}-requirement-material-tree-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.@{class-prefix}-source-file-icon--html { color: var(--modal-warning, var(--wb-warning)); }
+.@{class-prefix}-source-file-icon--code { color: var(--wb-accent); }
+.@{class-prefix}-source-file-icon--image { color: var(--modal-success, var(--wb-development-completed)); }
+.@{class-prefix}-source-file-icon--doc { color: var(--modal-info, #2f6edb); }
+.@{class-prefix}-source-file-icon--other { color: var(--wb-text-tertiary); }
+.@{class-prefix}-requirement-material-source-viewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--wb-canvas);
+}
+.@{class-prefix}-requirement-material-source-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.@{class-prefix}-requirement-material-source-meta {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+.@{class-prefix}-requirement-material-source-viewer-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+
+  .@{class-prefix}-requirement-material-source-code {
+    max-height: none;
+    height: 100%;
+  }
+}
+.@{class-prefix}-requirement-material-source-state {
+  padding: 24px;
+}
+.@{class-prefix}-requirement-material-asset-image-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 24px;
+}
+.@{class-prefix}-requirement-material-asset-image {
+  display: block;
+  max-width: 100%;
+  max-height: 520px;
+  border-radius: 6px;
+}
 .@{class-prefix}-requirement-material-preview-wrap {
   display: flex;
   flex-direction: column;

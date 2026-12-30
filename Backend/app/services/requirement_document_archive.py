@@ -67,14 +67,31 @@ def _validate_type(entry: zipfile.ZipInfo) -> None:
         raise ValueError("ZIP 目录条目类型无效。")
 
 
-def _validate_paths(entries: list[zipfile.ZipInfo]) -> dict[str, str]:
+def _decode_zip_filename(entry: zipfile.ZipInfo) -> str:
+    """还原未置 UTF-8 标志位（bit 11）的 ZIP 中文文件名，兼容 macOS Finder（UTF-8）与中文 Windows（GB18030）。"""
+    name = entry.filename
+    if (entry.flag_bits & 0x800) or name.isascii():
+        return name
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    for encoding in ("utf-8", "gb18030"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return name
+
+
+def _validate_paths(entries: list[zipfile.ZipInfo]) -> dict[int, str]:
     """预先检测大小写冲突、重复项和文件作为父目录的歧义。"""
     explicit: set[str] = set()
     nodes: dict[str, str] = {}
     node_paths: dict[str, str] = {}
-    paths: dict[str, str] = {}
+    paths: dict[int, str] = {}
     for entry in entries:
-        path = safe_virtual_path(entry.filename)
+        path = safe_virtual_path(_decode_zip_filename(entry))
         key = _path_key(path)
         if key in explicit:
             raise ValueError("ZIP 包含重复或大小写冲突路径。")
@@ -94,7 +111,7 @@ def _validate_paths(entries: list[zipfile.ZipInfo]) -> dict[str, str]:
             raise ValueError("ZIP 包含文件与目录冲突路径。")
         nodes[key] = kind
         node_paths[key] = path
-        paths[entry.filename] = path
+        paths[id(entry)] = path
     return paths
 
 
@@ -128,6 +145,15 @@ def _read_entry(package: zipfile.ZipFile, entry: zipfile.ZipInfo) -> bytes:
     return data
 
 
+def _is_os_metadata_entry(path: str) -> bool:
+    """识别 macOS/Windows 图形压缩自动附带的系统元数据，避免 AppleDouble 伪装成 HTML/文档触发误报。"""
+    parts = path.split("/")
+    if any(part == "__MACOSX" for part in parts):
+        return True
+    name = parts[-1]
+    return name.startswith("._") or name.casefold() in {".ds_store", "thumbs.db"}
+
+
 def read_material_zip(raw: bytes) -> list[ArchiveFile]:
     """在内存中验证并读取全部文件；DOCX 容器除外，不接纳嵌套 ZIP。"""
     try:
@@ -139,7 +165,9 @@ def read_material_zip(raw: bytes) -> list[ArchiveFile]:
             for entry in entries:
                 if entry.is_dir():
                     continue
-                path = paths[entry.filename]
+                path = paths[id(entry)]
+                if _is_os_metadata_entry(path):
+                    continue
                 if PurePosixPath(path).suffix.lower() == ".zip":
                     raise ValueError("不支持嵌套 ZIP，请只保留需要识别的材料。")
                 data = _read_entry(package, entry)

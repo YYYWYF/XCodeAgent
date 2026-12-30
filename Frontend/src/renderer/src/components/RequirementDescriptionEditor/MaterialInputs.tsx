@@ -1,7 +1,7 @@
 import { FileTextOutlined, Html5Outlined, InfoCircleOutlined, PictureOutlined } from '@ant-design/icons'
 import { randomUUID } from '@ag-ui/client'
 import { Typography } from 'antd'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
 import {
   MAX_REQUIREMENT_IMAGES,
@@ -17,6 +17,7 @@ import {
   countRequirementFileUnits,
   requirementFileMediaType
 } from '../../service/requirementMaterialFiles'
+import { inspectRequirementZipFile } from '../../service/requirementMaterialZipCheck'
 import { useMaterialDraftRecognition } from '../../service/useMaterialDraftRecognition'
 import type { RequirementFileDraft, RequirementImageDraft } from '../../typings'
 import { cx } from '../../utils'
@@ -65,6 +66,13 @@ export default function RequirementMaterialInputs({
   const imagePicker = useRef<HTMLInputElement>(null)
   const documentPicker = useRef<HTMLInputElement>(null)
   const htmlPicker = useRef<HTMLInputElement>(null)
+  const filesRef = useRef(files)
+  filesRef.current = files
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const [selectionError, setSelectionError] = useState('')
 
   const recognition = useMaterialDraftRecognition({
@@ -93,30 +101,77 @@ export default function RequirementMaterialInputs({
     onChange?.(next)
   }
 
-  /** 按所选入口追加文档或原型，ZIP 的内部类型由后端安全解析确认。 */
+  /** 按所选入口追加文档或原型；ZIP 在加入列表前先本地预检中央目录，拒绝不含目标类型材料的压缩包。 */
   const selectFiles = (event: ChangeEvent<HTMLInputElement>, kind: 'document' | 'html'): void => {
     const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
     if (busy || !picked.length) return
-    const next = [...files]
-    const notices = new Set<string>()
-    let usedUnits = countRequirementFileUnits(next)
-    for (const file of picked) {
-      if (!requirementFileMediaType(file, kind) || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
-        notices.add(kind === 'document' ? 'PRD 仅支持不超过 16 MB 的 DOCX、MD 或 ZIP。' : 'HTML 原型仅支持不超过 16 MB 的 HTML 或 ZIP。')
-        continue
+
+    const hasZip = kind === 'html' && picked.some((file) => file.name.toLowerCase().endsWith('.zip'))
+    const commitSelection = async (): Promise<void> => {
+      const next = [...filesRef.current]
+      const notices = new Set<string>()
+      let usedUnits = countRequirementFileUnits(next)
+      let added = false
+      for (const file of picked) {
+        if (!requirementFileMediaType(file, kind) || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
+          notices.add(kind === 'document' ? 'PRD 仅支持不超过 16 MB 的 DOCX 或 MD 文件。' : 'HTML 原型仅支持不超过 16 MB 的 HTML 或 ZIP。')
+          continue
+        }
+        if (next.some((draft) => draft.kind === kind && draft.file.name === file.name &&
+          draft.file.size === file.size && draft.file.lastModified === file.lastModified)) continue
+        if (next.length >= MAX_REQUIREMENT_FILES || usedUnits >= MAX_REQUIREMENT_FILES) {
+          notices.add(`PRD 文档与 HTML 原型合计最多添加 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`)
+          break
+        }
+        let units = 1
+        if (kind === 'html' && file.name.toLowerCase().endsWith('.zip')) {
+          const check = await inspectRequirementZipFile(file)
+          if (!mountedRef.current) return
+          if (!check.ok) {
+            notices.add(check.message)
+            continue
+          }
+          units = check.recognizedCount
+          if (usedUnits + units > MAX_REQUIREMENT_FILES) {
+            notices.add(`PRD 文档与 HTML 原型合计最多添加 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`)
+            continue
+          }
+        }
+        next.push({ id: randomUUID(), file, kind, status: 'pending' })
+        usedUnits += units
+        added = true
       }
-      if (next.some((draft) => draft.kind === kind && draft.file.name === file.name &&
-        draft.file.size === file.size && draft.file.lastModified === file.lastModified)) continue
-      if (next.length >= MAX_REQUIREMENT_FILES || usedUnits >= MAX_REQUIREMENT_FILES) {
-        notices.add(`PRD 文档与 HTML 原型合计最多添加 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`)
-        break
-      }
-      next.push({ id: randomUUID(), file, kind, status: 'pending' })
-      usedUnits += 1
+      if (!mountedRef.current) return
+      setSelectionError([...notices].join(' '))
+      if (added) onFilesChange?.(next)
     }
-    setSelectionError([...notices].join(' '))
-    onFilesChange?.(next)
+
+    if (!hasZip) {
+      // 纯单文件选择保持同步，不引入异步等待。
+      const next = [...files]
+      const notices = new Set<string>()
+      let usedUnits = countRequirementFileUnits(next)
+      for (const file of picked) {
+        if (!requirementFileMediaType(file, kind) || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
+          notices.add(kind === 'document' ? 'PRD 仅支持不超过 16 MB 的 DOCX 或 MD 文件。' : 'HTML 原型仅支持不超过 16 MB 的 HTML 或 ZIP。')
+          continue
+        }
+        if (next.some((draft) => draft.kind === kind && draft.file.name === file.name &&
+          draft.file.size === file.size && draft.file.lastModified === file.lastModified)) continue
+        if (next.length >= MAX_REQUIREMENT_FILES || usedUnits >= MAX_REQUIREMENT_FILES) {
+          notices.add(`PRD 文档与 HTML 原型合计最多添加 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`)
+          break
+        }
+        next.push({ id: randomUUID(), file, kind, status: 'pending' })
+        usedUnits += 1
+      }
+      setSelectionError([...notices].join(' '))
+      onFilesChange?.(next)
+      return
+    }
+
+    void commitSelection()
   }
 
   const fileUnitCount = countRequirementFileUnits(files)

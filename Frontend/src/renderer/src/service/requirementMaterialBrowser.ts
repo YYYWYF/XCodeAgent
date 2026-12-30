@@ -19,6 +19,21 @@ export type RequirementMaterialHtmlPreview = {
   referrerPolicy: 'no-referrer'
 }
 
+export type RequirementMaterialProjectFile = {
+  path: string
+  size: number
+  mediaType: string
+}
+
+export type RequirementMaterialAssetContent = {
+  path: string
+  size: number
+  mediaType: string
+  content?: string
+  dataUrl?: string
+  binary?: boolean
+}
+
 export type RequirementMaterialContent = RequirementMaterialMetadata & {
   content?: string
   extractedText: string
@@ -29,13 +44,17 @@ export type RequirementMaterialContent = RequirementMaterialMetadata & {
   pageName?: string
   recognition?: Record<string, unknown>
   previewHtml?: string
+  /** HTML 工程 ZIP 内联同包本地 CSS/JS/图片后的自包含离线预览文档（源码 Tab 仍展示原始 content）。 */
+  bundleHtml?: string
+  /** HTML 工程 ZIP 落盘目录中的完整文件列表；单文件 HTML 不返回该字段。 */
+  projectFiles?: RequirementMaterialProjectFile[]
   /** 剥离脚本后的 HTML 静态预览是否包含可见正文；false 表示依赖脚本动态渲染。 */
   previewHasContent?: boolean
   htmlPreview?: RequirementMaterialHtmlPreview
 }
 
-type BrowserRequest = RequirementMaterialScope & { action: 'list' | 'read'; materialId?: string }
-type BrowserPayload = { status?: string; materials?: unknown; empty?: unknown; material?: unknown; error?: { message?: string } }
+type BrowserRequest = RequirementMaterialScope & { action: 'list' | 'read'; materialId?: string; assetPath?: string }
+type BrowserPayload = { status?: string; materials?: unknown; empty?: unknown; material?: unknown; asset?: unknown; error?: { message?: string } }
 type CreateAgent = typeof createMaterialAgent
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -113,11 +132,39 @@ export async function readMaterial(
       throw new Error('未收到完整的文档材料内容，请重试。')
     }
     if (item.kind === 'html') {
-      if (typeof item.content !== 'string' || typeof item.previewHtml !== 'string') {
+      const validProjectFiles = item.projectFiles === undefined || (
+        Array.isArray(item.projectFiles) && item.projectFiles.every((entry) => {
+          const record = entry as Partial<RequirementMaterialProjectFile> | null
+          return Boolean(record && typeof record.path === 'string' && record.path &&
+            typeof record.size === 'number' && Number.isInteger(record.size) && record.size >= 0 &&
+            typeof record.mediaType === 'string' && record.mediaType)
+        })
+      )
+      if (typeof item.content !== 'string' || typeof item.previewHtml !== 'string' ||
+          (item.bundleHtml !== undefined && typeof item.bundleHtml !== 'string') || !validProjectFiles) {
         throw new Error('未收到完整的 HTML 材料预览，请重试。')
       }
       return { ...item, htmlPreview: createRequirementMaterialHtmlPreview(item.previewHtml) } as RequirementMaterialContent
     }
   }
   return item as RequirementMaterialContent
+}
+
+/** 按应用身份与材料身份只读 HTML 工程 ZIP 中的单个随包文件，供「源码」目录树按需查看。 */
+export async function readMaterialAsset(
+  createAgent: CreateAgent,
+  target: RequirementMaterialScope & { materialId: string; assetPath: string },
+  signal: AbortSignal
+): Promise<RequirementMaterialAssetContent> {
+  const payload = await runBrowser(createAgent, { ...target, action: 'read' }, signal)
+  const asset = payload.asset as Partial<RequirementMaterialAssetContent> | undefined
+  if (!asset || typeof asset.path !== 'string' || !asset.path ||
+      typeof asset.size !== 'number' || !Number.isInteger(asset.size) || asset.size < 0 ||
+      typeof asset.mediaType !== 'string' || !asset.mediaType ||
+      (asset.content !== undefined && typeof asset.content !== 'string') ||
+      (asset.dataUrl !== undefined && typeof asset.dataUrl !== 'string') ||
+      (asset.binary !== undefined && typeof asset.binary !== 'boolean')) {
+    throw new Error('未收到完整的工程文件内容，请重试。')
+  }
+  return asset as RequirementMaterialAssetContent
 }

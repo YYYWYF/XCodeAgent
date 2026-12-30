@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
+import stat
 from html import escape
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
@@ -14,9 +16,10 @@ from pydantic import ValidationError
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.domain.application_lifecycle import ApplicationLifecycle
 from app.protocols.workflow.run_control import workflow_run_registry
-from app.services.requirement_document_archive import safe_virtual_path
+from app.services.requirement_document_archive import MAX_ARCHIVE_ENTRIES, _is_os_metadata_entry, safe_virtual_path
 from app.services.requirement_document_formats import _decode_html, parse_document, parse_html, render_docx_markdown
-from app.services.requirement_document_parser import MAX_MATERIAL_FILE_BYTES
+from app.services.requirement_document_parser import MAX_MATERIAL_FILE_BYTES, _media_type
+from app.services.requirement_html_bundle import _decode_text_asset, build_inlined_html_bundle
 from app.services.requirement_material_images import (
     _StoredImage, _directory_identities, _safe_read, read_requirement_image,
 )
@@ -163,8 +166,139 @@ def _static_html_preview(content: str) -> tuple[str, bool]:
     return "".join(parser.parts), parser.has_visible_content
 
 
+def _read_batch_resource(root: Path, batch_id: str, virtual_path: str, max_bytes: int) -> bytes | None:
+    """在当前材料同一 batch 目录内安全读取随包静态资源；缺失返回 None，链接或篡改明确报错。"""
+    if max_bytes <= 0:
+        return None
+    try:
+        clean_path = safe_virtual_path(virtual_path)
+    except ValueError:
+        return None
+    virtual = PurePosixPath("inputs", "materials", batch_id, *PurePosixPath(clean_path).parts)
+    metadata = root / WORKSPACE_ARTIFACT_DIR
+    batch_root = metadata / "inputs" / "materials" / batch_id
+    target = metadata.joinpath(*virtual.parts)
+    directories = (root, metadata, *(metadata.joinpath(*virtual.parts[:index]) for index in range(1, len(virtual.parts))))
+    try:
+        _directory_identities(directories)
+        target.resolve(strict=False).relative_to(batch_root.resolve(strict=True))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise ValueError("随包静态资源路径无效或不安全。") from None
+    try:
+        return _safe_read(target, lambda: directories, min(max_bytes, MAX_MATERIAL_FILE_BYTES))
+    except FileNotFoundError:
+        return None
+    except ValueError as exc:
+        if "过大" in str(exc):
+            return None
+        raise
+
+
+_BITMAP_ASSET_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+}
+_MAX_ASSET_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def _list_batch_files(root: Path, batch_id: str) -> list[dict[str, Any]] | None:
+    """安全遍历当前 HTML 材料同 batch 目录内的真实文件列表；单文件 HTML 返回 None，多文件工程返回排序清单。"""
+    metadata = root / WORKSPACE_ARTIFACT_DIR
+    batch_root = metadata / "inputs" / "materials" / batch_id
+    base_dirs = (root, metadata, metadata / "inputs", metadata / "inputs" / "materials", batch_root)
+    try:
+        _directory_identities(base_dirs)
+        resolved_batch = batch_root.resolve(strict=True)
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+
+    files: list[dict[str, Any]] = []
+    stack: list[tuple[Path, tuple[Path, ...]]] = [(batch_root, base_dirs)]
+    while stack:
+        current, current_dirs = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                child = Path(entry.path)
+                if entry.is_symlink():
+                    raise ValueError("材料工程目录包含不安全的符号链接。")
+                st = os.lstat(child)
+                reparse = bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+                if reparse:
+                    raise ValueError("材料工程目录包含不安全的重解析点。")
+                if stat.S_ISDIR(st.st_mode):
+                    next_dirs = (*current_dirs, child)
+                    _directory_identities(next_dirs)
+                    stack.append((child, next_dirs))
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if os.name != "nt" and st.st_nlink > 1:
+                    raise ValueError("材料工程目录包含不安全的硬链接文件。")
+                child.resolve(strict=False).relative_to(resolved_batch)
+                rel = child.relative_to(batch_root).as_posix()
+                if _is_os_metadata_entry(rel):
+                    continue
+                clean_rel = safe_virtual_path(rel)
+                files.append({
+                    "path": clean_rel,
+                    "size": st.st_size,
+                    "mediaType": _media_type(clean_rel),
+                })
+                if len(files) >= MAX_ARCHIVE_ENTRIES:
+                    break
+        if len(files) >= MAX_ARCHIVE_ENTRIES:
+            break
+    if len(files) <= 1:
+        return None
+    files.sort(key=lambda item: item["path"].casefold())
+    return files
+
+
+def _read_batch_asset_view(root: Path, record: RequirementDocumentRecord, asset_path: str) -> dict[str, Any]:
+    """在当前 HTML 工程的隔离 batch 目录内安全读取指定源码或图片文件用于只读展示。"""
+    if record.kind != "html":
+        raise ValueError("仅 HTML 工程材料支持按目录浏览工程文件。")
+    # 先复核主清单材料自身路径与目录链合法性，防止借用受损材料身份访问磁盘。
+    _document_path(root, record)
+    clean_path = safe_virtual_path(asset_path)
+    batch_id = record.relative_path.split("/")[2]
+    raw = _read_batch_resource(root, batch_id, clean_path, MAX_MATERIAL_FILE_BYTES)
+    if raw is None:
+        raise FileNotFoundError("指定的工程文件不存在或超出读取大小上限。")
+    mime = _media_type(clean_path)
+    suffix = PurePosixPath(clean_path).suffix.lower()
+    image_mime = _BITMAP_ASSET_MIMES.get(suffix)
+    if image_mime and len(raw) <= _MAX_ASSET_IMAGE_BYTES:
+        return {
+            "path": clean_path,
+            "size": len(raw),
+            "mediaType": image_mime,
+            "dataUrl": f"data:{image_mime};base64,{base64.b64encode(raw).decode('ascii')}",
+        }
+    text = _decode_text_asset(raw)
+    if text is not None:
+        return {
+            "path": clean_path,
+            "size": len(raw),
+            "mediaType": mime,
+            "content": text,
+        }
+    return {
+        "path": clean_path,
+        "size": len(raw),
+        "mediaType": mime,
+        "binary": True,
+    }
+
+
 def _read_document(root: Path, record: RequirementDocumentRecord) -> dict[str, Any]:
-    """复核原始字节摘要并沿当前解析器提取文本，绝不调用模型或访问原型资源。"""
+    """复核原始字节摘要并沿当前解析器提取文本；HTML 同包静态资源仅在隔离 batch 目录内安全内联供预览。"""
     target, directories = _document_path(root, record)
     raw = _safe_read(target, lambda: directories, MAX_MATERIAL_FILE_BYTES)
     if len(raw) != record.size or hashlib.sha256(raw).hexdigest() != record.sha256:
@@ -185,6 +319,17 @@ def _read_document(root: Path, record: RequirementDocumentRecord) -> dict[str, A
         preview_html, has_visible_content = _static_html_preview(result["content"])
         result["previewHtml"] = preview_html
         result["previewHasContent"] = has_visible_content
+        batch_id = record.relative_path.split("/")[2]
+        bundle_html = build_inlined_html_bundle(
+            record.name,
+            result["content"],
+            lambda asset_path, limit: _read_batch_resource(root, batch_id, asset_path, limit),
+        )
+        if bundle_html is not None:
+            result["bundleHtml"] = bundle_html
+        project_files = _list_batch_files(root, batch_id)
+        if project_files is not None:
+            result["projectFiles"] = project_files
     elif PurePosixPath(record.name).suffix.lower() == ".md":
         # 原文按字节解码，保留 CRLF；提取文本是供模型阅读的带位置版本。
         result["content"] = raw.decode("utf-8-sig")
@@ -194,8 +339,13 @@ def _read_document(root: Path, record: RequirementDocumentRecord) -> dict[str, A
     return result
 
 
-def browse_requirement_materials(workspace: str, application_id: str, material_id: str | None = None) -> dict[str, Any]:
-    """列出或读取当前应用已落盘材料；清单缺失为空，原文件缺失与损坏明确失败。"""
+def browse_requirement_materials(
+    workspace: str,
+    application_id: str,
+    material_id: str | None = None,
+    asset_path: str | None = None,
+) -> dict[str, Any]:
+    """列出或读取当前应用已落盘材料及 HTML 工程随包文件；清单缺失为空，原文件缺失与损坏明确失败。"""
     root = _workspace_root(workspace, application_id)
     directories = tuple(reversed((root, *root.parents)))
     identities = _directory_identities(directories)
@@ -227,11 +377,17 @@ def browse_requirement_materials(workspace: str, application_id: str, material_i
             except ValidationError:
                 raise ValueError("截图清单身份或路径无效。") from None
     if material_id is None:
+        if asset_path is not None:
+            raise ValueError("读取工程文件必须指定所属材料身份。")
         return validated_result({"materials": [_metadata(record) for record in records], "empty": not records})
     record = next((item for item in records if item.material_id == material_id), None)
     if record is None:
         raise ValueError("当前应用材料清单中不存在这份材料。")
     try:
+        if asset_path is not None:
+            if not isinstance(record, RequirementDocumentRecord):
+                raise ValueError("仅 HTML 工程材料支持按目录浏览工程文件。")
+            return validated_result({"asset": _read_batch_asset_view(root, record, asset_path)})
         if isinstance(record, RequirementDocumentRecord):
             material = _read_document(root, record)
         else:

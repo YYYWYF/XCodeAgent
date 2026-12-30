@@ -8,13 +8,16 @@ import type {
   WorkflowRunPayload
 } from '../typings'
 import { createAgUiHttpAgent } from './authentication'
-import { listMaterials, readMaterial } from './requirementMaterialBrowser'
-import type { RequirementMaterialScope, RequirementMaterialListResult, RequirementMaterialContent } from './requirementMaterialBrowser'
+import { listMaterials, readMaterial, readMaterialAsset } from './requirementMaterialBrowser'
+import type {
+  RequirementMaterialScope, RequirementMaterialListResult, RequirementMaterialContent, RequirementMaterialAssetContent
+} from './requirementMaterialBrowser'
 import { readMaterialLiveOutput, type MaterialLiveOutput } from './requirementMaterialLiveOutput'
 export { createRequirementMaterialHtmlPreview } from './requirementMaterialBrowser'
 export type {
   RequirementMaterialScope, RequirementMaterialMetadata, RequirementMaterialListResult,
-  RequirementMaterialContent, RequirementMaterialHtmlPreview
+  RequirementMaterialContent, RequirementMaterialHtmlPreview,
+  RequirementMaterialProjectFile, RequirementMaterialAssetContent
 } from './requirementMaterialBrowser'
 
 export const MAX_REQUIREMENT_IMAGES = 4
@@ -71,6 +74,13 @@ export function readRequirementMaterial(
   target: RequirementMaterialScope & { materialId: string }, signal: AbortSignal
 ): Promise<RequirementMaterialContent> {
   return readMaterial(createMaterialAgent, target, signal)
+}
+
+/** 按需只读 HTML 工程 ZIP 落盘目录中的单个文件，供设计阶段「源码」目录树浏览。 */
+export function readRequirementMaterialAsset(
+  target: RequirementMaterialScope & { materialId: string; assetPath: string }, signal: AbortSignal
+): Promise<RequirementMaterialAssetContent> {
+  return readMaterialAsset(createMaterialAgent, target, signal)
 }
 
 /** 仅接受当前合同中的图片或 HTML 摘要，图片索引不能用于 HTML 原型。 */

@@ -173,7 +173,6 @@ export function MaterialFileRow({ draft, disabled, queued = false, progress, liv
   const [expanded, setExpanded] = useRecognitionExpanded(draft.status)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const entries = draft.evidence?.entries ?? []
-  const zip = draft.file.name.toLowerCase().endsWith('.zip')
   return <li className={cx('requirement-material-row')}>
     <div ref={toolbarRef} className={cx('requirement-material-toolbar')}>
       <strong className={cx('requirement-material-name')} title={draft.file.name}>{draft.file.name}</strong>
@@ -182,7 +181,7 @@ export function MaterialFileRow({ draft, disabled, queued = false, progress, liv
         size="small" type="text" onClick={onStop}>停止识别</Button> : null}
       {draft.status === 'failed' ? <Button size="small" style={{ borderRadius: 6 }} disabled={disabled} onClick={onStart}>重试识别</Button> : null}
       {draft.status === 'recognized' ? <Button size="small" style={{ borderRadius: 6 }} aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}>{expanded ? '收起结果' : zip ? `查看 ZIP 条目（${entries.length}）` : '查看识别结果'}</Button> : null}
+        onClick={() => setExpanded((value) => !value)}>{expanded ? '收起结果' : '查看识别结果'}</Button> : null}
       <RemoveMaterialButton disabled={disabled} onClick={onRemove} />
     </div>
     {draft.status === 'pending' && queued ? <p className={cx('requirement-material-queue-hint')} aria-live="polite">

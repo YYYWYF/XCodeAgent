@@ -11,7 +11,7 @@ import { readMaterialLiveOutput, type MaterialLiveOutput } from './requirementMa
 
 export const MAX_REQUIREMENT_FILES = 64
 export const MAX_REQUIREMENT_FILE_BYTES = 16 * 1024 * 1024
-export const REQUIREMENT_DOCUMENT_ACCEPT = '.docx,.md,.zip'
+export const REQUIREMENT_DOCUMENT_ACCEPT = '.docx,.md'
 export const REQUIREMENT_HTML_ACCEPT = '.html,.zip'
 
 /** 统计当前已上传文档与 HTML 占用的数量配额：已识别文件按展开条目数计，未识别文件按 1 份计。 */
@@ -46,10 +46,10 @@ type FilePayload = {
   error?: { message?: string }
 }
 
-/** 根据入口和扩展名限定文件类型；MIME 仅作传输提示，后端仍检查真实内容。 */
+/** 根据入口和扩展名限定文件类型；PRD 仅支持 DOCX/MD，HTML 支持 HTML/ZIP，后端仍检查真实内容。 */
 export function requirementFileMediaType(file: File, kind: 'document' | 'html'): string | undefined {
   const extension = file.name.split('.').pop()?.toLowerCase()
-  if (extension === 'zip') return file.type || 'application/zip'
+  if (kind === 'html' && extension === 'zip') return file.type || 'application/zip'
   if (kind === 'document' && extension === 'docx') {
     return file.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   }
@@ -120,7 +120,7 @@ export async function recognizeRequirementFile(
 ): Promise<RequirementFileEvidence> {
   const mediaType = requirementFileMediaType(file, kind)
   if (!mediaType || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
-    throw new Error(kind === 'document' ? '请选择不超过 16 MB 的 DOCX、MD 或 ZIP 文件。' : '请选择不超过 16 MB 的 HTML 或 ZIP 文件。')
+    throw new Error(kind === 'document' ? '请选择不超过 16 MB 的 DOCX 或 MD 文件。' : '请选择不超过 16 MB 的 HTML 或 ZIP 文件。')
   }
   signal.throwIfAborted()
   const upload: Omit<RequirementFileUpload, 'entries'> = { kind, name: file.name, mediaType, data: await readLocalFileBase64(file, '材料文件') }

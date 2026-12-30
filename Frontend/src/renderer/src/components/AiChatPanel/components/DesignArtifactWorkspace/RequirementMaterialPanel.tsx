@@ -1,19 +1,19 @@
-import { CheckOutlined, CopyOutlined } from '@ant-design/icons'
-import { Alert, Button, Empty, Spin, message } from 'antd'
+import { Alert, Button, Empty, Spin } from 'antd'
 import type { ReactElement } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { readRequirementMaterial, type RequirementMaterialContent } from '../../../../service/requirementMaterials'
 import MarkdownContent from '../../../MarkdownContent/MarkdownContent'
 import { extractScreenshotDetails } from '../../../RequirementDescriptionEditor/screenshotEvidenceDetails'
 import { cx } from '../../../../utils'
 import MaterialHtmlPreview from './MaterialHtmlPreview'
+import MaterialSourceBrowser from './MaterialSourceBrowser'
 
 type Props = { applicationId: string; workspaceRoot?: string; materialId: string }
 type MaterialViewTab = 'recognition' | 'preview' | 'original'
 
 /** 按材料类型返回「原始内容」Tab 的清晰标签。 */
 function originalTabLabel(kind: RequirementMaterialContent['kind']): string {
-  if (kind === 'html') return 'HTML 源码'
+  if (kind === 'html') return '源码'
   if (kind === 'image') return '原图'
   return '文档原文'
 }
@@ -85,7 +85,7 @@ function RecognitionResultView({ material }: { material: RequirementMaterialCont
   )
 }
 
-/** 读取真实材料并按「识别结果 / 原始内容」双 Tab 清晰展示；切换材料重置选中 Tab，不触发生成或改绑。 */
+/** 读取真实材料并按「识别结果 / 页面预览 / 源码或原文」清晰展示；切换材料重置选中 Tab，不触发生成或改绑。 */
 export default function RequirementMaterialPanel({ applicationId, workspaceRoot, materialId }: Props): ReactElement {
   const identity = JSON.stringify([applicationId, workspaceRoot, materialId])
   const [result, setResult] = useState<{ identity: string; material: RequirementMaterialContent }>()
@@ -93,19 +93,12 @@ export default function RequirementMaterialPanel({ applicationId, workspaceRoot,
   const [loading, setLoading] = useState(false)
   const [revision, setRevision] = useState(0)
   const [activeTab, setActiveTab] = useState<MaterialViewTab>('recognition')
-  const [copied, setCopied] = useState(false)
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(() => () => {
-    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
-  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
     setResult(undefined)
     setError(undefined)
     setLoading(false)
-    setCopied(false)
     if (!workspaceRoot) return () => controller.abort()
     setLoading(true)
     void readRequirementMaterial({ workspaceRoot, applicationId, materialId }, controller.signal).then((material) => {
@@ -135,28 +128,6 @@ export default function RequirementMaterialPanel({ applicationId, workspaceRoot,
   }
   if (!material) return <Empty description="请选择工作区中的需求材料" />
 
-  /** 复制完整原始 HTML 源码到剪贴板。 */
-  const copySource = async (): Promise<void> => {
-    const source = material.content || ''
-    if (!source) return
-    try {
-      const electronClipboard = window.devAgentStudio?.clipboard
-      if (electronClipboard?.writeText) {
-        await electronClipboard.writeText(source)
-      } else if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(source)
-      } else {
-        throw new Error('剪贴板不可用')
-      }
-      setCopied(true)
-      message.success('HTML 源码已复制')
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
-      copiedTimerRef.current = setTimeout(() => setCopied(false), 2000)
-    } catch (reason) {
-      message.error(reason instanceof Error ? reason.message : '复制失败，请重试')
-    }
-  }
-
   const tabs: Array<{ key: MaterialViewTab; label: string }> = material.kind === 'image'
     ? [
         { key: 'original', label: originalTabLabel(material.kind) },
@@ -172,10 +143,6 @@ export default function RequirementMaterialPanel({ applicationId, workspaceRoot,
           { key: 'recognition', label: '识别结果' },
           { key: 'original', label: originalTabLabel(material.kind) }
         ]
-
-  const htmlSourceLines = material.kind === 'html' && material.content
-    ? material.content.split(/\r\n|\r|\n/).length
-    : 0
 
   return (
     <section className={cx('requirement-material-panel')} aria-label={`材料：${material.name}`}>
@@ -204,7 +171,7 @@ export default function RequirementMaterialPanel({ applicationId, workspaceRoot,
           <MaterialHtmlPreview
             materialId={material.materialId}
             name={material.name}
-            html={material.content}
+            html={material.bundleHtml || material.content}
           />
         ) : material.kind === 'image' ? (
           material.dataUrl ? (
@@ -213,25 +180,11 @@ export default function RequirementMaterialPanel({ applicationId, workspaceRoot,
             <Empty description="当前图片无法预览" />
           )
         ) : material.kind === 'html' ? (
-          material.content ? (
-            <div className={cx('requirement-material-source-wrap')}>
-              <div className={cx('requirement-material-source-toolbar')}>
-                <span>{`共 ${htmlSourceLines} 行`}</span>
-                <Button
-                  className={cx('requirement-material-source-copy')}
-                  icon={copied ? <CheckOutlined /> : <CopyOutlined />}
-                  onClick={() => void copySource()}
-                  size="small"
-                  type="text"
-                >
-                  {copied ? '已复制' : '复制源码'}
-                </Button>
-              </div>
-              <pre className={cx('requirement-material-source-code')}>{material.content}</pre>
-            </div>
-          ) : (
-            <Empty description="HTML 原文为空" />
-          )
+          <MaterialSourceBrowser
+            applicationId={applicationId}
+            workspaceRoot={workspaceRoot}
+            material={material}
+          />
         ) : material.content || material.extractedText ? (
           <div className={cx('requirement-material-doc-content')}>
             <MarkdownContent content={material.content || material.extractedText} />

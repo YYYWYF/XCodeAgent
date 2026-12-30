@@ -44,19 +44,22 @@ _BROWSER_STATE = "requirementMaterialBrowser"
 
 
 class _MaterialBrowserRequest(BaseModel):
-    """仅接受应用身份和清单材料标识，不接受聊天正文、任意路径或写入字段。"""
+    """仅接受应用身份、清单材料标识及可选同包资源路径，不接受聊天正文或写入字段。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
     action: Literal["list", "read"]
     workspaceRoot: str = Field(min_length=1, max_length=4096)
     applicationId: str = Field(min_length=1, max_length=256)
     materialId: str | None = Field(default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    assetPath: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def validate_read_action(self):
         """列表不能携带读取目标，查看必须明确指定真实清单中的材料身份。"""
         if (self.action == "read") != (self.materialId is not None):
             raise ValueError("材料浏览动作与目标材料不匹配。")
+        if self.assetPath is not None and self.action != "read":
+            raise ValueError("材料工程文件路径仅可用于读取动作。")
         return self
 
 
@@ -224,7 +227,11 @@ def _build_browser_stream(*, payload: dict[str, Any], raw: Any, accept: str | No
             raise ValueError("材料浏览不能与识别、合并或绑定动作一起提交。")
         try:
             result = await asyncio.to_thread(
-                browse_requirement_materials, request.workspaceRoot, request.applicationId, request.materialId,
+                browse_requirement_materials,
+                request.workspaceRoot,
+                request.applicationId,
+                request.materialId,
+                request.assetPath,
             )
         except (OSError, RuntimeError):
             raise ValueError("无法读取当前应用的需求材料，请检查工作区后重试。") from None

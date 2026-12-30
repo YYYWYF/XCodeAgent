@@ -16,6 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.requirement_document_archive import ArchiveFile, read_material_zip, safe_virtual_path
 from app.services.requirement_document_formats import MaterialBoundary, parse_document, parse_html
+from app.services.requirement_html_bundle import (
+    detect_unsupported_frontend_framework,
+    enrich_html_with_bundle_assets,
+)
 
 
 MATERIAL_MODEL_INPUT_BYTES = 64 * 1024
@@ -142,9 +146,17 @@ def _material_identity(path: str, raw: bytes) -> str:
     return digest.hexdigest()
 
 
-def _entry(path: str, raw: bytes, kind: Literal["document", "html"], batch_id: str) -> ParsedMaterial:
-    """调用对应的静态格式解析器，并生成只位于材料目录内的目标路径。"""
+def _entry(
+    path: str,
+    raw: bytes,
+    kind: Literal["document", "html"],
+    batch_id: str,
+    resources: dict[str, bytes] | None = None,
+) -> ParsedMaterial:
+    """调用对应的静态格式解析器，并为 HTML ZIP 关联同包本地样式与脚本静态文本。"""
     parsed = parse_document(path, raw) if kind == "document" else parse_html(path, raw)
+    if kind == "html" and resources:
+        parsed = enrich_html_with_bundle_assets(path, raw, parsed, resources)
     return ParsedMaterial(
         material_id=_material_identity(path, raw), name=path, kind=kind, content=parsed.content,
         raw=raw, media_type=_media_type(path), relative_path=f"inputs/materials/{batch_id}/{path}",
@@ -170,17 +182,23 @@ def parse_requirement_file(request: MaterialFileRequest) -> ParsedMaterialBatch:
     if suffix == ".doc":
         raise ValueError("暂不支持旧版 .doc，请另存为 .docx 后重试。")
     if suffix == ".zip":
+        if value.kind != "html":
+            raise ValueError("PRD 文档仅支持 DOCX 或 Markdown 文件，不支持上传 ZIP 压缩包。")
         files = read_material_zip(raw)
+        framework = detect_unsupported_frontend_framework(files)
+        if framework:
+            raise ValueError(
+                f"暂不支持上传 {framework} 框架工程，请上传纯 HTML 文件或原生 HTML/CSS/JS 工程压缩包。"
+            )
     else:
         allowed = _DOCUMENT_SUFFIXES if value.kind == "document" else _HTML_SUFFIXES
         if suffix not in allowed:
-            expected = "DOCX、Markdown 或 ZIP" if value.kind == "document" else "HTML 或 ZIP"
+            expected = "DOCX 或 Markdown" if value.kind == "document" else "HTML 或 ZIP"
             raise ValueError(f"当前材料仅支持 {expected} 文件。")
         files = [ArchiveFile(source_path, raw)]
     recognized_suffixes = _DOCUMENT_SUFFIXES if value.kind == "document" else _HTML_SUFFIXES
-    entries: list[ParsedMaterial] = []
+    recognizable_files: list[ArchiveFile] = []
     resources: list[ParsedResource] = []
-    content_size = 0
     for file in files:
         file_suffix = PurePosixPath(file.path).suffix.lower()
         if file_suffix == ".doc":
@@ -188,15 +206,21 @@ def parse_requirement_file(request: MaterialFileRequest) -> ParsedMaterialBatch:
         if file_suffix not in recognized_suffixes:
             resources.append(_resource(file.path, file.data, batch_id))
             continue
-        item = _entry(file.path, file.data, value.kind, batch_id)
+        recognizable_files.append(file)
+        if len(recognizable_files) > MAX_RECOGNIZABLE_ENTRIES:
+            raise ValueError("一个 ZIP 中可识别的 HTML 页面不能超过 32 份。")
+    if not recognizable_files:
+        raise ValueError("ZIP 中未包含可识别的 HTML 页面（.html），请确认上传的是包含 HTML 原型的压缩包。")
+    # 先收集完同包所有资源映射再解析 HTML，确保不管 ZIP 内目录顺序如何都能关联本地 CSS/JS。
+    resource_map = {item.name: item.raw for item in resources} if value.kind == "html" and suffix == ".zip" else None
+    entries: list[ParsedMaterial] = []
+    content_size = 0
+    for file in recognizable_files:
+        item = _entry(file.path, file.data, value.kind, batch_id, resource_map)
         content_size += len(item.content)
         if content_size > MAX_BATCH_CONTENT_CHARS:
             raise ValueError("本批材料解析后的总内容过多，请分批上传。")
         entries.append(item)
-        if len(entries) > MAX_RECOGNIZABLE_ENTRIES:
-            raise ValueError("一个 ZIP 中可识别的文档或 HTML 页面不能超过 32 份。")
-    if not entries:
-        raise ValueError("ZIP 中没有可识别的 DOCX、Markdown 或 HTML 材料。")
     return ParsedMaterialBatch(batch_id=batch_id, source_name=source_path, entries=entries, resources=resources)
 
 

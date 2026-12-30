@@ -1,6 +1,6 @@
 /** 为真实组件的无 DOM 挂载提供宿主类型、事件及图标样式容器，退出后还原所有全局对象。 */
 export function installRendererDom(): () => void {
-  type StyleNode = { tagName: string; parentNode: unknown; innerHTML: string;
+  type StyleNode = { tagName: string; parentNode: unknown; innerHTML: string; style: Record<string, string>;
     setAttribute: (name: string, value: string) => void; getAttribute: (name: string) => string | null }
   const head = {
     children: [] as StyleNode[],
@@ -27,7 +27,7 @@ export function installRendererDom(): () => void {
     /** 用属性表实现样式去重需要的最小节点能力。 */
     createElement: (tag: string): StyleNode => {
       const attributes = new Map<string, string>()
-      return { tagName: tag.toUpperCase(), parentNode: null, innerHTML: '',
+      return { tagName: tag.toUpperCase(), parentNode: null, innerHTML: '', style: {},
         setAttribute: (name, value) => { attributes.set(name, value) },
         getAttribute: (name) => attributes.get(name) || null }
     }

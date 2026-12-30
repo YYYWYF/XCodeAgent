@@ -279,6 +279,7 @@ test('需求材料面板按「识别结果 / 原始内容」双 Tab 展示 Word�
       observations: '单文件排期台原型，含甘特图和右侧详情抽屉。',
       visualNotes: '浅灰蓝底、白色面板、100vh 五段布局。',
       content: htmlSource,
+      bundleHtml: '<!DOCTYPE html><html><head><style data-material-asset="css/desk.css">body{color:#111}</style></head><body><script data-material-asset="js/main.js">mount()</script></body></html>',
       previewHtml: '<html><body><div class="app"></div></body></html>',
       previewHasContent: false
     },
@@ -316,8 +317,21 @@ test('需求材料面板按「识别结果 / 原始内容」双 Tab 展示 Word�
     }
   }
   const services = installServices((props) => {
-    const id = (props.requirementMaterialBrowser as { materialId: string }).materialId
-    return { requirementMaterialBrowser: { status: 'completed', material: materials[id] } }
+    const req = props.requirementMaterialBrowser as { materialId: string; assetPath?: string }
+    if (req.assetPath === 'html工程/css/desk.css') {
+      return {
+        requirementMaterialBrowser: {
+          status: 'completed',
+          asset: {
+            path: 'html工程/css/desk.css',
+            size: 24,
+            mediaType: 'text/css',
+            content: '.desk { display: grid; }'
+          }
+        }
+      }
+    }
+    return { requirementMaterialBrowser: { status: 'completed', material: materials[req.materialId] } }
   })
   const copiedValues: string[] = []
   const targetWindow = ((globalThis as { window?: Record<string, unknown> }).window ?? {})
@@ -354,6 +368,10 @@ test('需求材料面板按「识别结果 / 原始内容」双 Tab 展示 Word�
 
     const previewTab = root!.root.findAllByType('button').find((btn) => btn.props.children === '页面预览')!
     await act(async () => { previewTab.props.onClick() })
+    const { default: MaterialHtmlPreview } = await import(
+      '../src/renderer/src/components/AiChatPanel/components/DesignArtifactWorkspace/MaterialHtmlPreview'
+    )
+    assert.equal(root!.root.findByType(MaterialHtmlPreview).props.html, materials[htmlId].bundleHtml, 'HTML 工程预览优先使用同包内联的 bundleHtml')
     const previewIframe = root!.root.findByType('iframe')
     assert.ok(String(previewIframe.props.src).startsWith(`${MATERIAL_HTML_FRAME_URL}#nonce=`))
     assert.equal(previewIframe.props.sandbox, 'allow-scripts allow-forms', '沙盒绝不开启 allow-same-origin / allow-popups / allow-top-navigation')
@@ -361,12 +379,48 @@ test('需求材料面板按「识别结果 / 原始内容」双 Tab 展示 Word�
     await act(async () => { fullscreenButton.props.onClick() })
     assert.ok(JSON.stringify(root!.toJSON()).includes('is-fullscreen'))
 
-    const sourceTab = root!.root.findAllByType('button').find((btn) => btn.props.children === 'HTML 源码')!
+    const sourceTab = root!.root.findAllByType('button').find((btn) => btn.props.children === '源码')!
     await act(async () => { sourceTab.props.onClick() })
+    assert.equal(root!.root.findAllByType('aside').length, 0, '单文件 HTML 不展示多余工程目录树')
     assert.equal(root!.root.findByType('pre').props.children, htmlSource)
     const copyButton = root!.root.findAllByType(Button).find((btn) => String(btn.props.children).includes('复制源码'))!
     await act(async () => { copyButton.props.onClick() })
     assert.deepEqual(copiedValues, [htmlSource])
+
+    // 1c. 多文件 HTML 工程 ZIP：点开「源码」按目录树展示全部工程文件，点击子文件经 AG-UI 按需读取并展示源码。
+    const zipHtmlId = '9'.repeat(64)
+    materials[zipHtmlId] = {
+      materialId: zipHtmlId,
+      name: 'html工程/index.html',
+      kind: 'html',
+      mediaType: 'text/html',
+      relativePath: `inputs/materials/${'8'.repeat(64)}/html工程/index.html`,
+      size: 120,
+      extractedText: '静态提取',
+      issues: [],
+      observations: '多文件排期台前端工程。',
+      visualNotes: '标准分栏。',
+      content: htmlSource,
+      previewHtml: '<html><body></body></html>',
+      previewHasContent: false,
+      projectFiles: [
+        { path: 'html工程/css/desk.css', size: 42, mediaType: 'text/css' },
+        { path: 'html工程/index.html', size: 120, mediaType: 'text/html' },
+        { path: 'html工程/js/main.js', size: 36, mediaType: 'text/javascript' }
+      ]
+    }
+    await act(async () => {
+      root!.update(<RequirementMaterialPanel applicationId="app" workspaceRoot="/tmp/ws" materialId={zipHtmlId} />)
+    })
+    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
+    const zipSourceTab = root!.root.findAllByType('button').find((btn) => btn.props.children === '源码')!
+    await act(async () => { zipSourceTab.props.onClick() })
+    assert.equal(root!.root.findByType('aside').props['aria-label'], '工程文件目录')
+    assert.equal(root!.root.findByType('pre').props.children, htmlSource, '默认选中入口 HTML，直接复用已加载内容不发重复请求')
+    const cssNode = root!.root.findAllByType('button').find((btn) => btn.props.title === 'html工程/css/desk.css')!
+    await act(async () => { cssNode.props.onClick() })
+    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(root!.root.findByType('pre').props.children, '.desk { display: grid; }')
 
     // 2. Word (.docx)：默认看「识别结果」，切换材料自动重置回「识别结果」，切到「文档原文」渲染还原的 Markdown。
     await act(async () => {
@@ -1136,9 +1190,7 @@ test('HTML 识别结果不展示来源定位，普通 HTML 和 ZIP 条目保留�
       }
       await act(async () => { root = create(<MaterialFileRow {...props} draft={draft} />) })
       assert.doesNotMatch(JSON.stringify(root.toJSON()), /页面展示学习阶段/, '识别成功默认保持收起')
-      const expand = root.root.findAllByType(Button).find((button) =>
-        button.props.children === '查看识别结果' || String(button.props.children).startsWith('查看 ZIP 条目')
-      )!
+      const expand = root.root.findAllByType(Button).find((button) => button.props.children === '查看识别结果')!
       await act(async () => expand.props.onClick())
       const content = JSON.stringify(root.toJSON())
       for (const text of [htmlEntry.name, htmlEntry.observations, htmlEntry.visualNotes, ...htmlEntry.issues]) {
@@ -1153,8 +1205,8 @@ test('HTML 识别结果不展示来源定位，普通 HTML 和 ZIP 条目保留�
   }
 })
 
-test('PRD 文档识别不展示来源定位，DOCX、Markdown 和 ZIP 保留结果与来源数据', async () => {
-  for (const name of ['requirements.docx', 'requirements.md', 'requirements.zip']) {
+test('PRD 文档识别不展示来源定位，DOCX 和 Markdown 保留结果与来源数据', async () => {
+  for (const name of ['requirements.docx', 'requirements.md']) {
     const draft: RequirementFileDraft = {
       id: name, file: { name } as File, kind: 'document', status: 'recognized',
       evidence: { entries: entries.map((entry) => ({ ...entry, kind: 'document' as const })) }
@@ -1165,9 +1217,7 @@ test('PRD 文档识别不展示来源定位，DOCX、Markdown 和 ZIP 保留结�
         root = create(<MaterialFileRow draft={draft} onStart={() => {}} onStop={() => {}} onRemove={() => {}} />)
       })
       assert.doesNotMatch(JSON.stringify(root.toJSON()), /学习流程与角色权限/, '文档识别成功默认保持收起')
-      const expand = root.root.findAllByType(Button).find((button) =>
-        button.props.children === '查看识别结果' || String(button.props.children).startsWith('查看 ZIP 条目')
-      )!
+      const expand = root.root.findAllByType(Button).find((button) => button.props.children === '查看识别结果')!
       await act(async () => expand.props.onClick())
       const content = JSON.stringify(root.toJSON())
       for (const text of [entries[0].name, entries[0].observations, ...entries[0].issues]) {
@@ -1572,9 +1622,7 @@ test('各类材料结果底部图标按钮只滚回本材料，保留展开状�
     const rows = root.root.findAll((item) => item.type === 'li' && item.props.className?.includes('requirement-material-row'))
     assert.equal(rows.length, 4)
     for (const [index, row] of rows.entries()) {
-      const expandButton = row.findAllByType(Button).find((item) =>
-        item.props.children === '查看识别结果' || String(item.props.children).startsWith('查看 ZIP 条目')
-      )!
+      const expandButton = row.findAllByType(Button).find((item) => item.props.children === '查看识别结果')!
       await act(async () => expandButton.props.onClick())
       const footer = row.find((item) => item.type === 'div' && item.props.className?.includes('requirement-material-result-footer'))
       const evidence = row.find((item) => item.type === 'div' && item.props.className?.includes('requirement-material-evidence'))
@@ -2239,6 +2287,193 @@ test('左侧去掉设计清单菜单项后，进度条仍支持切回 UI 设计�
     assert.equal(progressSteps[1].props.role, 'button')
     await act(async () => progressSteps[1].props.onClick())
     assert.deepEqual(selections, [{ type: 'ui-design' }], '点击顶部进度条「UI 设计稿」可切回页面设计清单视图')
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
+/** 构造标准无压缩 ZIP 字节，用于真实校验前端中央目录预检逻辑。 */
+function buildTestZip(entries: Array<{ name: string; content?: string }>): Uint8Array {
+  const encoder = new TextEncoder()
+  const localParts: Uint8Array[] = []
+  const centralParts: Uint8Array[] = []
+  let offset = 0
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name)
+    const dataBytes = encoder.encode(entry.content ?? '')
+    const local = new Uint8Array(30 + nameBytes.length + dataBytes.length)
+    const lv = new DataView(local.buffer)
+    lv.setUint32(0, 0x04034b50, true)
+    lv.setUint16(4, 20, true)
+    lv.setUint32(18, dataBytes.length, true)
+    lv.setUint32(22, dataBytes.length, true)
+    lv.setUint16(26, nameBytes.length, true)
+    local.set(nameBytes, 30)
+    local.set(dataBytes, 30 + nameBytes.length)
+    localParts.push(local)
+
+    const cd = new Uint8Array(46 + nameBytes.length)
+    const cv = new DataView(cd.buffer)
+    cv.setUint32(0, 0x02014b50, true)
+    cv.setUint16(4, 20, true)
+    cv.setUint16(6, 20, true)
+    cv.setUint32(20, dataBytes.length, true)
+    cv.setUint32(24, dataBytes.length, true)
+    cv.setUint16(28, nameBytes.length, true)
+    cv.setUint32(42, offset, true)
+    cd.set(nameBytes, 46)
+    centralParts.push(cd)
+    offset += local.length
+  }
+  const cdSize = centralParts.reduce((sum, part) => sum + part.length, 0)
+  const eocd = new Uint8Array(22)
+  const ev = new DataView(eocd.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, entries.length, true)
+  ev.setUint16(10, entries.length, true)
+  ev.setUint32(12, cdSize, true)
+  ev.setUint32(16, offset, true)
+
+  const total = offset + cdSize + eocd.length
+  const out = new Uint8Array(total)
+  let cursor = 0
+  for (const part of [...localParts, ...centralParts, eocd]) {
+    out.set(part, cursor)
+    cursor += part.length
+  }
+  return out
+}
+
+test('HTML 与 PRD 入口在选文件阶段即校验 ZIP 中央目录：含 .html 放行，不含目标文件或属 React/Vue 工程直接拦截', async () => {
+  const { inspectRequirementZipBytes } = await import(
+    '../src/renderer/src/service/requirementMaterialZipCheck'
+  )
+  // 1. 包含真实 index.html 与无框架依赖 package.json 的原生 HTML 工程直接放行。
+  const validHtmlZip = buildTestZip([
+    { name: 'project/index.html', content: '<main>ok</main>' },
+    { name: 'project/package.json', content: '{"name":"vanilla-desk","scripts":{"dev":"node scripts/dev-server.mjs"}}' },
+    { name: 'project/scripts/dev-server.mjs', content: '' },
+    { name: '__MACOSX/project/._index.html', content: 'appledouble' }
+  ])
+  assert.deepEqual(await inspectRequirementZipBytes(validHtmlZip, 'html工程.zip'), { ok: true, recognizedCount: 1 })
+
+  // 2. React (.tsx 或 package.json 含 react) 与 Vue (.vue 或 package.json 含 vue) 工程直接拦截提示。
+  const reactTsxZip = buildTestZip([
+    { name: 'index.html', content: '<div id="root"></div>' },
+    { name: 'src/App.tsx', content: 'export default () => <div/>' }
+  ])
+  const reactTsxCheck = await inspectRequirementZipBytes(reactTsxZip, 'react-demo.zip')
+  assert.equal(reactTsxCheck.ok, false)
+  if (!reactTsxCheck.ok) assert.match(reactTsxCheck.message, /为 React 工程，暂不支持上传 React \/ Vue 框架工程/)
+
+  const reactPkgZip = buildTestZip([
+    { name: 'demo/public/index.html', content: '<div id="root"></div>' },
+    { name: 'demo/package.json', content: '{"name":"cra","dependencies":{"react":"^18.2.0","react-dom":"^18.2.0"}}' },
+    { name: 'demo/src/index.js', content: 'console.log(1)' }
+  ])
+  const reactPkgCheck = await inspectRequirementZipBytes(reactPkgZip, 'cra-demo.zip')
+  assert.equal(reactPkgCheck.ok, false)
+  if (!reactPkgCheck.ok) assert.match(reactPkgCheck.message, /为 React 工程，暂不支持上传 React \/ Vue 框架工程/)
+
+  const vueZip = buildTestZip([
+    { name: 'index.html', content: '<div id="app"></div>' },
+    { name: 'src/App.vue', content: '<template><div/></template>' }
+  ])
+  const vueCheck = await inspectRequirementZipBytes(vueZip, 'vue-demo.zip')
+  assert.equal(vueCheck.ok, false)
+  if (!vueCheck.ok) assert.match(vueCheck.message, /为 Vue 工程，暂不支持上传 React \/ Vue 框架工程/)
+
+  const vuePkgZip = buildTestZip([
+    { name: 'index.html', content: '<div id="app"></div>' },
+    { name: 'package.json', content: '{"name":"vue-app","dependencies":{"vue":"^3.4.0"}}' }
+  ])
+  const vuePkgCheck = await inspectRequirementZipBytes(vuePkgZip, 'vue-pkg.zip')
+  assert.equal(vuePkgCheck.ok, false)
+  if (!vuePkgCheck.ok) assert.match(vuePkgCheck.message, /为 Vue 工程，暂不支持上传 React \/ Vue 框架工程/)
+
+  // 3. 不含真实 .html（或仅有 __MACOSX 伪元数据、损坏 ZIP）直接拦截。
+  const nonHtmlZip = buildTestZip([
+    { name: 'readme.txt', content: 'hello' },
+    { name: '__MACOSX/._index.html', content: 'appledouble' }
+  ])
+  const nonHtmlCheck = await inspectRequirementZipBytes(nonHtmlZip, '杂项.zip')
+  assert.equal(nonHtmlCheck.ok, false)
+  if (!nonHtmlCheck.ok) assert.match(nonHtmlCheck.message, /未包含可识别的 HTML 文件/)
+
+  const badZipCheck = await inspectRequirementZipBytes(new TextEncoder().encode('not a zip'), '假包.zip')
+  assert.equal(badZipCheck.ok, false)
+  if (!badZipCheck.ok) assert.match(badZipCheck.message, /不是有效的 ZIP/)
+
+  // 4. 在真实 MaterialInputs 中验证：PRD 仅接受 .docx,.md 且拒绝 .zip；HTML 拦截非 HTML/React/Vue ZIP。
+  const services = installServices()
+  const changes: RequirementFileDraft[][] = []
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(<RequirementMaterialInputs files={[]} onFilesChange={(next) => { changes.push(next) }} />)
+    })
+    const prdInput = root!.root.findAllByType('input').find((item) => item.props.accept === '.docx,.md')!
+    assert.ok(prdInput, 'PRD 文档选择器 accept 仅允许 .docx,.md，不包含 .zip')
+    await act(async () => {
+      prdInput.props.onChange({
+        target: { files: [{ name: 'docs.zip', type: 'application/zip', size: 64, lastModified: 9 } as File], value: '' }
+      })
+    })
+    assert.equal(changes[0]?.length ?? 0, 0, 'PRD 入口不允许加入 ZIP 文件')
+    assert.match(JSON.stringify(root!.toJSON()), /PRD 仅支持不超过 16 MB 的 DOCX 或 MD 文件/)
+    changes.length = 0
+
+    const htmlInput = root!.root.findAllByType('input').find((item) => item.props.accept === '.html,.zip')!
+    const fakeNonHtmlFile = {
+      name: '杂项.zip',
+      type: 'application/zip',
+      size: nonHtmlZip.byteLength,
+      lastModified: 1,
+      arrayBuffer: async () => nonHtmlZip.buffer.slice(nonHtmlZip.byteOffset, nonHtmlZip.byteOffset + nonHtmlZip.byteLength)
+    } as unknown as File
+    await act(async () => {
+      htmlInput.props.onChange({ target: { files: [fakeNonHtmlFile], value: '' } })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(changes.length, 0, '不含 HTML 的 ZIP 不能进入材料列表')
+    assert.equal(services.requests.length, 0, '被前端拦截的 ZIP 不能发出后端识别请求')
+    assert.match(JSON.stringify(root!.toJSON()), /未包含可识别的 HTML 文件/)
+
+    const fakeReactFile = {
+      name: 'react-demo.zip',
+      type: 'application/zip',
+      size: reactPkgZip.byteLength,
+      lastModified: 3,
+      arrayBuffer: async () => reactPkgZip.buffer.slice(reactPkgZip.byteOffset, reactPkgZip.byteOffset + reactPkgZip.byteLength)
+    } as unknown as File
+    await act(async () => {
+      htmlInput.props.onChange({ target: { files: [fakeReactFile], value: '' } })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(changes.length, 0, 'React 工程 ZIP 不能进入材料列表')
+    assert.equal(services.requests.length, 0, 'React 工程 ZIP 不应触发后端识别请求')
+    assert.match(JSON.stringify(root!.toJSON()), /暂不支持上传 React \/ Vue 框架工程/)
+
+    // 5. 选择包含 index.html 的原生 HTML 工程 ZIP：校验通过并进入材料列表。
+    const fakeValidFile = {
+      name: 'html工程.zip',
+      type: 'application/zip',
+      size: validHtmlZip.byteLength,
+      lastModified: 2,
+      arrayBuffer: async () => validHtmlZip.buffer.slice(validHtmlZip.byteOffset, validHtmlZip.byteOffset + validHtmlZip.byteLength)
+    } as unknown as File
+    await act(async () => {
+      htmlInput.props.onChange({ target: { files: [fakeValidFile], value: '' } })
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.equal(changes.length, 1)
+    assert.equal(changes[0][0].file.name, 'html工程.zip')
   } finally {
     if (root) await act(async () => root!.unmount())
     services.restore()

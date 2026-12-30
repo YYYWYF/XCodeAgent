@@ -286,14 +286,14 @@ test('ZIP 展开条目超过 64 份时表单校验阻止提交创建', async () 
   const makeZip = (prefix: string, count: number) => ({
     id: prefix,
     file: { name: `${prefix}.zip`, type: 'application/zip', size: 32 } as File,
-    kind: 'document' as const,
+    kind: 'html' as const,
     status: 'recognized' as const,
     evidence: {
       entries: Array.from({ length: count }, (_, idx) => ({
         materialId: `${prefix}-${String(idx).padStart(2, '0')}`.padEnd(64, 'a'),
-        name: `${prefix}/${idx}.md`,
-        kind: 'document' as const,
-        observations: '需求摘要',
+        name: `${prefix}/${idx}.html`,
+        kind: 'html' as const,
+        observations: '页面结构摘要',
         visualNotes: '',
         issues: []
       }))

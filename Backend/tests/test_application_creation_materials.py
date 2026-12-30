@@ -377,6 +377,71 @@ class ApplicationCreationMaterialTests(unittest.TestCase):
         self.assertEqual(material["visualNotes"], "浅色顶栏配白色表格主区。")
         self.assertEqual(material["recognition"]["pages"][0]["visible_controls"], ["新建需求", "导出"])
 
+    def test_browser_inlines_same_batch_css_js_and_images_into_bundle_html_and_blocks_symlinks(self) -> None:
+        """浏览 HTML 工程 ZIP 时原样保留 content，额外输出内联同包 CSS/JS/图片的 bundleHtml，并拒绝符号链接资源。"""
+        index_html = (
+            '<!DOCTYPE html><html><head>'
+            '<link rel="stylesheet" href="css/base.css">'
+            '<script defer src="js/app.js"></script>'
+            '<!-- <script src="js/commented.js"></script> -->'
+            '</head><body><img src="img/logo.svg"><div id="app"></div></body></html>'
+        )
+        output = BytesIO()
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as package:
+            package.writestr("index.html", index_html)
+            package.writestr("css/base.css", '@import "./sub.css";\nbody{background:url("../img/logo.svg")}')
+            package.writestr("css/sub.css", ".panel{color:#111}/* </style> */")
+            package.writestr("js/app.js", 'const tag = "</script>"; window.__boot = true;')
+            package.writestr("js/commented.js", "window.__should_not_inline = true;")
+            package.writestr("img/logo.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+        self.create([_file("工程.zip", output.getvalue(), "html")])
+        item = self.browse()[-1]["result"]["requirementMaterialBrowser"]["materials"][0]
+        material = self.browse("read", materialId=item["materialId"])[-1]["result"]["requirementMaterialBrowser"]["material"]
+        # 原始 HTML 源码不变，静态白名单 previewHtml 不含脚本，bundleHtml 完整内联同包本地资源。
+        self.assertEqual(material["content"], index_html)
+        self.assertNotIn("<script", material["previewHtml"])
+        bundle = material["bundleHtml"]
+        self.assertNotIn('<link rel="stylesheet"', bundle)
+        self.assertIn('data-material-asset="css/base.css"', bundle)
+        self.assertIn(".panel{color:#111}", bundle)
+        self.assertNotIn("</style> */", bundle)
+        self.assertIn("data:image/svg+xml;base64,", bundle)
+        self.assertIn('data-material-asset="js/app.js"', bundle)
+        self.assertIn(r'const tag = "<\/script>";', bundle)
+        self.assertLess(bundle.index('<div id="app"></div>'), bundle.index('data-material-asset="js/app.js"'))
+        self.assertNotIn("__should_not_inline", bundle)
+
+        # 多文件 HTML 工程返回完整 projectFiles 清单，并支持通过同一只读 AG-UI 按 assetPath 查看单个源码文件。
+        self.assertEqual(
+            [entry["path"] for entry in material["projectFiles"]],
+            ["css/base.css", "css/sub.css", "img/logo.svg", "index.html", "js/app.js", "js/commented.js"],
+        )
+        asset_resp = self.browse("read", materialId=item["materialId"], assetPath="js/app.js")[-1]["result"]["requirementMaterialBrowser"]
+        self.assertEqual(asset_resp["status"], "completed")
+        self.assertEqual(asset_resp["asset"]["path"], "js/app.js")
+        self.assertIn("window.__boot = true;", asset_resp["asset"]["content"])
+        # 非法越界 assetPath 与 list 携带 assetPath 均明确失败。
+        self.assertEqual(
+            self.browse("read", materialId=item["materialId"], assetPath="../outside.js")[-1]["result"]["requirementMaterialBrowser"]["status"],
+            "failed",
+        )
+        self.assertEqual(
+            self.browse("list", assetPath="js/app.js")[-1]["result"]["requirementMaterialBrowser"]["status"],
+            "failed",
+        )
+
+        # 安全回归：把同包 css/base.css 替换为指向工作区外文件的符号链接后必须拒绝读取。
+        batch_id = item["relativePath"].split("/")[2]
+        outside = self.root / "secret.css"
+        outside.write_text("body{content:'secret'}", encoding="utf-8")
+        target_css = self.target / ".devagentstudio" / "inputs" / "materials" / batch_id / "css" / "base.css"
+        target_css.unlink()
+        target_css.symlink_to(outside)
+        failed = self.browse("read", materialId=item["materialId"])[-1]["result"]["requirementMaterialBrowser"]
+        self.assertEqual(failed["status"], "failed")
+        failed_asset = self.browse("read", materialId=item["materialId"], assetPath="css/base.css")[-1]["result"]["requirementMaterialBrowser"]
+        self.assertEqual(failed_asset["status"], "failed")
+
     def test_browser_rejects_damaged_manifest_and_symlinked_application_identity(self) -> None:
         """清单损坏、生命周期链接和工作区别名必须明确失败而非返回空材料。"""
         self.create([_file("规则.md", b"# rules\n")])

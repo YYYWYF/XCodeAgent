@@ -201,6 +201,127 @@ class RequirementDocumentParserTests(unittest.TestCase):
                 self.assertIn(tail, entry.content)
                 self.assertIn("缺少结束标签", " ".join(entry.issues))
 
+    def test_html_zip_enriches_referenced_local_css_js_and_transitive_imports(self):
+        """HTML 工程 ZIP 解析时按加载顺序并入引用的本地 CSS/JS 及传递依赖，排除未引用脚本与越界路径。"""
+        index_html = (
+            '<!DOCTYPE html><html><head>'
+            '<link rel="stylesheet" href="css/base.css">'
+            '<link rel="stylesheet" href="https://cdn.invalid/ext.css">'
+            '<link rel="stylesheet" href="../outside.css">'
+            '</head><body><main id="desk"></main>'
+            '<script src="js/main.js?v=1"></script>'
+            '</body></html>'
+        ).encode("utf-8")
+        # 故意将 index.html 放在 ZIP 最前面，验证不受目录顺序影响。
+        archive = _zip([
+            ("app/index.html", index_html),
+            ("app/css/base.css", b'@import "./theme.css";\n.desk{display:grid}'),
+            ("app/css/theme.css", b':root{--brand:#2563EB}'),
+            ("app/js/main.js", "import { calcSchedule } from './helper';\nconst rules = '排期规则A';".encode("utf-8")),
+            ("app/js/helper.js", "export function calcSchedule(){ return '顺排引擎规则'; }".encode("utf-8")),
+            ("app/scripts/dev-server.mjs", b"console.log('local tooling should not enter model');"),
+        ])
+        batch = parse_requirement_file(_request("工程.zip", archive, "html"))
+        self.assertEqual(len(batch.entries), 1)
+        entry = batch.entries[0]
+        self.assertEqual(entry.name, "app/index.html")
+        self.assertIn(".desk{display:grid}", entry.content)
+        self.assertIn("--brand:#2563EB", entry.content)
+        self.assertIn("排期规则A", entry.content)
+        self.assertIn("顺排引擎规则", entry.content)
+        self.assertNotIn("local tooling should not enter model", entry.content)
+        self.assertTrue(any(b.label == "[外链脚本 app/js/main.js]" for b in entry.boundaries))
+        self.assertIn("app/scripts/dev-server.mjs", {res.name for res in batch.resources})
+
+    def test_zip_ignores_os_metadata_and_reports_explicit_missing_target_error(self):
+        """macOS Finder 压缩附带的 __MACOSX/._*.html 不触发编码误报，不含目标类型文件的 ZIP 明确拒绝。"""
+        apple_double = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \xff\xfe"
+        valid_finder_zip = _zip([
+            ("app/index.html", b"<!DOCTYPE html><html><body><main>ok</main></body></html>"),
+            ("__MACOSX/app/._index.html", apple_double),
+            ("app/.DS_Store", b"\x00\x00\x00\x01Bud1"),
+        ])
+        batch = parse_requirement_file(_request("finder.zip", valid_finder_zip, "html"))
+        self.assertEqual([item.name for item in batch.entries], ["app/index.html"])
+        self.assertEqual(batch.resources, [])
+
+        no_html_zip = _zip([
+            ("notes.txt", b"hello"),
+            ("__MACOSX/._index.html", apple_double),
+        ])
+        with self.assertRaisesRegex(ValueError, "未包含可识别的 HTML 页面"):
+            parse_requirement_file(_request("other.zip", no_html_zip, "html"))
+
+        prd_zip = _zip([("需求.md", b"# rules\n")])
+        with self.assertRaisesRegex(ValueError, "PRD 文档仅支持 DOCX 或 Markdown 文件，不支持上传 ZIP 压缩包"):
+            parse_requirement_file(_request("docs.zip", prd_zip, "document"))
+
+    def test_html_zip_rejects_react_and_vue_projects_but_accepts_vanilla_html_project(self):
+        """HTML 入口拒绝 React/Vue 框架工程 ZIP，允许仅含原生脚本与无框架依赖 package.json 的 HTML 工程。"""
+        react_tsx_zip = _zip([
+            ("index.html", b"<div id='root'></div>"),
+            ("src/App.tsx", b"export default function App(){ return <div/> }"),
+        ])
+        with self.assertRaisesRegex(ValueError, "暂不支持上传 React 框架工程"):
+            parse_requirement_file(_request("react-app.zip", react_tsx_zip, "html"))
+
+        react_pkg_zip = _zip([
+            ("app/public/index.html", b"<div id='root'></div>"),
+            ("app/package.json", b'{"name":"demo","dependencies":{"react":"^18.2.0","react-dom":"^18.2.0"}}'),
+            ("app/src/index.js", b"console.log('react')"),
+        ])
+        with self.assertRaisesRegex(ValueError, "暂不支持上传 React 框架工程"):
+            parse_requirement_file(_request("cra-app.zip", react_pkg_zip, "html"))
+
+        vue_zip = _zip([
+            ("index.html", b"<div id='app'></div>"),
+            ("src/App.vue", b"<template><div>hi</div></template>"),
+        ])
+        with self.assertRaisesRegex(ValueError, "暂不支持上传 Vue 框架工程"):
+            parse_requirement_file(_request("vue-app.zip", vue_zip, "html"))
+
+        vanilla_zip = _zip([
+            ("index.html", b"<!DOCTYPE html><html><body><script src='js/main.js'></script></body></html>"),
+            ("js/main.js", b"console.log('vanilla')"),
+            ("package.json", b'{"name":"vanilla-desk","scripts":{"dev":"node scripts/dev-server.mjs"}}'),
+        ])
+        batch = parse_requirement_file(_request("vanilla.zip", vanilla_zip, "html"))
+        self.assertEqual([item.name for item in batch.entries], ["index.html"])
+
+    def test_zip_decodes_unflagged_macos_utf8_and_windows_gbk_chinese_filenames(self):
+        """未置 UTF-8 标志位的 macOS Finder（UTF-8）与中文 Windows（GBK）压缩包中文路径均无乱码。"""
+        def build_unflagged_zip(files: list[tuple[bytes, bytes]]) -> bytes:
+            """用等长 ASCII 占位写入标准 ZIP 后再替换为未置 bit 11 的原始 UTF-8/GBK 文件名字节。"""
+            buf = BytesIO()
+            placeholders: list[tuple[bytes, bytes]] = []
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for idx, (raw_name, payload) in enumerate(files):
+                    marker = f"p{idx}_".encode("ascii")
+                    placeholder = marker + b"x" * (len(raw_name) - len(marker))
+                    self.assertEqual(len(placeholder), len(raw_name))
+                    zf.writestr(placeholder.decode("ascii"), payload)
+                    placeholders.append((placeholder, raw_name))
+            raw_zip = buf.getvalue()
+            for placeholder, raw_name in placeholders:
+                raw_zip = raw_zip.replace(placeholder, raw_name)
+            return raw_zip
+
+        # 1. 模拟 macOS Finder/ditto：写入 UTF-8 文件名字节且 flag bit 11 (0x800) 为 0
+        macos_zip = build_unflagged_zip([
+            ("html工程/index.html".encode("utf-8"), b'<!DOCTYPE html><html><head><link rel="stylesheet" href="css/base.css"></head><body><main>ok</main></body></html>'),
+            ("html工程/css/base.css".encode("utf-8"), b"main{display:block}"),
+        ])
+        batch_macos = parse_requirement_file(_request("html工程.zip", macos_zip, "html"))
+        self.assertEqual([item.name for item in batch_macos.entries], ["html工程/index.html"])
+        self.assertIn("main{display:block}", batch_macos.entries[0].content)
+
+        # 2. 模拟中文 Windows 资源管理器：写入 GBK 文件名字节且 flag bit 11 为 0
+        win_zip = build_unflagged_zip([
+            ("需求原型/排期表.html".encode("gb18030"), b"<!DOCTYPE html><html><body><main>win</main></body></html>"),
+        ])
+        batch_win = parse_requirement_file(_request("需求原型.zip", win_zip, "html"))
+        self.assertEqual([item.name for item in batch_win.entries], ["需求原型/排期表.html"])
+
     def test_invalid_container_encoding_and_budget_fail_explicitly(self):
         """旧 DOC、实体 XML、坏 Base64 与超内容预算都不能假成功或静默截断。"""
         with self.assertRaisesRegex(ValueError, "旧版"):
