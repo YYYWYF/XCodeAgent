@@ -17,11 +17,14 @@ from app.services.frontend_project_launcher import (
     SERVER_READY_TIMEOUT_SECONDS,
     _dev_server_log_is_ready,
     _dev_server_stderr_is_fatal,
+    _loopback_fallback_url,
     _resolve_actual_preview_url,
+    _resolve_reachable_preview_url,
     _reuse_ready_server,
     _wait_until_ready,
     launch_frontend_project,
 )
+from app.services.revision_preview import _await_revision_preview_url
 from app.services.preview_runtime_state import begin_attempt, finish_attempt, runtime_root, runtime_snapshot
 
 
@@ -222,3 +225,134 @@ class PreviewPortBindingTests(unittest.TestCase):
         self.assertNotIn("健康检查超时", result["message"])
         mock_terminate.assert_called_once()
         self.assertTrue(result["server"]["cleanup"]["terminated"])
+
+    def test_localhost_fallback_switches_preview_url_to_reachable_127_0_0_1(self) -> None:
+        """Linux/UOS 下 localhost 连接被重置或走 IPv6 失败时，启动与复用都应回写可达的 127.0.0.1 地址。"""
+
+        self.assertEqual(_loopback_fallback_url("http://localhost:80"), "http://127.0.0.1:80")
+        self.assertEqual(_loopback_fallback_url("http://localhost"), "http://127.0.0.1")
+        self.assertEqual(_loopback_fallback_url("http://localhost:3000/page/home"), "http://127.0.0.1:3000/page/home")
+        self.assertIsNone(_loopback_fallback_url("http://localhost.example.com:80"))
+        self.assertIsNone(_loopback_fallback_url("http://127.0.0.1:80"))
+
+        def only_ipv4(url: str) -> bool:
+            """模拟仅 127.0.0.1 可连通、localhost 失败的 Linux/UOS 网络环境。"""
+
+            return url.startswith("http://127.0.0.1")
+
+        self.assertEqual(
+            _resolve_reachable_preview_url("http://localhost:80", probe=only_ipv4),
+            "http://127.0.0.1:80",
+        )
+
+        # 1. 新启动：日志打印 Local: http://localhost:80/，最终 preview_url 应落为 http://127.0.0.1:80。
+        frontend = self.root / "frontend"
+        frontend.mkdir()
+        (frontend / "package.json").write_text('{"scripts":{"dev":"rsbuild dev"}}', encoding="utf-8")
+        runtime = runtime_root(self.root)
+        runtime.mkdir(parents=True, exist_ok=True)
+        record_frontend_dependencies(runtime, frontend.resolve(), self.node_runtime)
+
+        class RunningPopen:
+            """模拟持续运行并输出 Local: http://localhost:80/ 的前端进程。"""
+
+            def __init__(self) -> None:
+                self.pid = 54322
+
+            def poll(self):
+                return None
+
+        def fake_popen_factory(*_args, **kwargs):
+            stdout_stream = kwargs.get("stdout")
+            if stdout_stream is not None:
+                stdout_stream.write(b"  Local:    http://localhost:80/\n")
+                stdout_stream.flush()
+            return RunningPopen()
+
+        with (
+            patch("app.services.frontend_node_runtime.shutil.which", return_value="/usr/bin/pnpm"),
+            patch("app.services.frontend_project_launcher.subprocess.Popen", side_effect=fake_popen_factory),
+            patch("app.services.frontend_project_launcher._preview_is_ready", side_effect=only_ipv4),
+        ):
+            launched = launch_frontend_project(self.root, skip_install=True, force_restart=True)
+
+        self.assertEqual(launched["status"], "running")
+        self.assertEqual(launched["preview_url"], "http://127.0.0.1:80")
+        self.assertEqual(launched["server"]["preview_url"], "http://127.0.0.1:80")
+
+        # 2. 复用已运行服务：同样返回 127.0.0.1 地址。
+        with (
+            patch("app.services.frontend_project_launcher._pid_is_running", return_value=True),
+            patch("app.services.frontend_project_launcher._preview_is_ready", side_effect=only_ipv4),
+        ):
+            reused = _reuse_ready_server(runtime, "http://localhost:80", self.node_runtime)
+        self.assertIsNotNone(reused)
+        self.assertEqual(reused["preview_url"], "http://127.0.0.1:80")
+
+    def test_runtime_snapshot_and_revision_preview_preserve_127_0_0_1_fallback(self) -> None:
+        """状态轮询与历史预览在 localhost 不可达时应收敛并保持 127.0.0.1，不再被日志覆写回 localhost。"""
+
+        def only_ipv4(url: str) -> bool:
+            """模拟仅 127.0.0.1 可连通的探测结果。"""
+
+            return url.startswith("http://127.0.0.1")
+
+        begin_attempt(self.root)
+        runtime = runtime_root(self.root)
+        (runtime / "frontend.pid").write_text("12345", encoding="utf-8")
+        (runtime / "frontend.stdout.log").write_text("Local: http://localhost:80/\n", encoding="utf-8")
+        finish_attempt(self.root, {
+            "status": "running",
+            "preview_url": "http://localhost:80",
+            "frontend": {
+                "status": "running",
+                "preview_url": "http://localhost:80",
+                "server": {"pid": 12345, "port": 80, "ready": True},
+            },
+            "backend": {"status": "skipped"},
+        })
+
+        # 初始记录为 localhost 时，轮询探测失败后应自动回退并修正为 127.0.0.1。
+        with (
+            patch("app.services.preview_runtime_state.pid_is_running", return_value=True),
+            patch("app.services.frontend_project_launcher._preview_is_ready", side_effect=only_ipv4) as probe,
+        ):
+            snapshot = runtime_snapshot(self.root, logs=False)
+        self.assertEqual(snapshot["status"], "running")
+        self.assertEqual(snapshot["previewUrl"], "http://127.0.0.1:80")
+        self.assertEqual(snapshot["frontend"]["url"], "http://127.0.0.1:80")
+        self.assertEqual(
+            [call.args[0] for call in probe.call_args_list],
+            ["http://localhost:80", "http://127.0.0.1:80"],
+        )
+
+        # 持久化已是 127.0.0.1 时，再次轮询不再反复覆写回 localhost 也不再重复探测 localhost。
+        finish_attempt(self.root, {
+            "status": "running",
+            "preview_url": "http://127.0.0.1:80",
+            "frontend": {
+                "status": "running",
+                "preview_url": "http://127.0.0.1:80",
+                "server": {"pid": 12345, "port": 80, "ready": True},
+            },
+            "backend": {"status": "skipped"},
+        })
+        with (
+            patch("app.services.preview_runtime_state.pid_is_running", return_value=True),
+            patch("app.services.frontend_project_launcher._preview_is_ready", side_effect=only_ipv4) as probe,
+        ):
+            snapshot_again = runtime_snapshot(self.root, logs=False)
+        self.assertEqual(snapshot_again["previewUrl"], "http://127.0.0.1:80")
+        probe.assert_called_once_with("http://127.0.0.1:80")
+
+        # 历史分支预览同样在 localhost 不可达时返回 127.0.0.1。
+        revision_runtime = self.root / "revision-runtime"
+        revision_runtime.mkdir()
+        (revision_runtime / "frontend.pid").write_text("12345", encoding="utf-8")
+        (revision_runtime / "frontend.stdout.log").write_text("Local: http://localhost:3001/\n", encoding="utf-8")
+        (revision_runtime / "frontend.stderr.log").write_text("", encoding="utf-8")
+        with (
+            patch("app.services.revision_preview._running_pids", return_value=[12345]),
+            patch("app.services.revision_preview._preview_is_ready", side_effect=only_ipv4),
+        ):
+            self.assertEqual(_await_revision_preview_url(revision_runtime), "http://127.0.0.1:3001")

@@ -25,6 +25,7 @@ from app.services.frontend_project_launcher import (
     _dev_server_stderr_is_fatal,
     _preview_is_ready,
     _resolve_actual_preview_url,
+    _resolve_reachable_preview_url,
     _running_pids,
     launch_frontend_project,
     stop_frontend_project,
@@ -439,8 +440,13 @@ def _await_revision_preview_url(runtime_root: Path) -> str:
             and _dev_server_log_is_ready(stdout_log, 0)
             and not _dev_server_stderr_is_fatal(stderr_log)
         )
-        if preview_url and running_pids and (_preview_is_ready(preview_url) or log_ready):
-            return preview_url
+        reachable_url = (
+            _resolve_reachable_preview_url(preview_url, probe=_preview_is_ready)
+            if (preview_url and running_pids)
+            else None
+        )
+        if preview_url and running_pids and (reachable_url is not None or log_ready):
+            return reachable_url or preview_url
         # 进程已退出就不必再等：日志不会再长出新的监听地址。
         if not running_pids:
             return ""
@@ -602,6 +608,10 @@ def revision_preview_state(workspace_root: str | Path, revision: str) -> dict[st
         except (ValueError, OSError):
             record = None
         running = record is not None and bool(_running_pids([record.pid]))
+    if running and preview_url:
+        reachable_url = _resolve_reachable_preview_url(preview_url, probe=_preview_is_ready)
+        if reachable_url:
+            preview_url = reachable_url
     return {
         "status": "running" if running else "idle",
         "revision": revision,

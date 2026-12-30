@@ -10,10 +10,12 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
 
 from app.services.workspace_process_registry import workspace_process_registry
@@ -260,6 +262,7 @@ def _launch_frontend_runtime(
     _stdout_offset = int(launch_result.get("stdout_offset") or 0)
     _stderr_log = Path(str(launch_result.get("stderr_log") or ""))
     _stderr_offset = int(launch_result.get("stderr_offset") or 0)
+    reachable_urls: list[str] = []
     ready = process is not None and _wait_until_ready(
         preview_url,
         process,
@@ -267,13 +270,19 @@ def _launch_frontend_runtime(
         stdout_offset=_stdout_offset,
         stderr_log=_stderr_log,
         stderr_offset=_stderr_offset,
+        resolved_url_out=reachable_urls,
     )
     # Vite / webpack dev server 在端口被占用时会自动递增端口，
-    # 这里从日志中提取实际监听地址并覆写 preview_url。
-    resolved_url = _resolve_actual_preview_url(
-        stdout_log=_stdout_log,
-        stdout_offset=_stdout_offset,
-        fallback_url=preview_url,
+    # 这里优先使用实际探测连通的地址（例如 Linux/UOS 下 localhost 不可达时回退到的 127.0.0.1），
+    # 否则从日志中提取实际监听地址并覆写 preview_url。
+    resolved_url = (
+        reachable_urls[-1]
+        if reachable_urls
+        else _resolve_actual_preview_url(
+            stdout_log=_stdout_log,
+            stdout_offset=_stdout_offset,
+            fallback_url=preview_url,
+        )
     )
     # 已发布的本轮地址是端口事实；HTTP 受限时也不能退回别的项目占用的默认端口。
     preview_url = resolved_url
@@ -316,6 +325,7 @@ def _launch_frontend_runtime(
 
     server_payload: dict[str, Any] = {
         **launch_result,
+        "preview_url": preview_url,
         "ready": ready,
         "returncode": returncode,
         "ready_checked_at": datetime.now(UTC).isoformat(),
@@ -673,13 +683,14 @@ def _reuse_ready_server(
     if not _dev_server_log_is_ready(stdout_log, 0) or _dev_server_stderr_is_fatal(runtime_root / "frontend.stderr.log"):
         return None
     preview_url = _resolve_actual_preview_url(stdout_log, 0, preview_url)
-    if not _preview_is_ready(preview_url):
+    reachable_url = _resolve_reachable_preview_url(preview_url)
+    if reachable_url is None:
         return None
     return {
         "pid": pid,
         "nodeRuntime": node_runtime.evidence(),
         "pid_file": str(pid_path),
-        "preview_url": preview_url,
+        "preview_url": reachable_url,
         "ready": True,
         "reused": True,
         "returncode": None,
@@ -749,12 +760,14 @@ def _wait_until_ready(
     stdout_offset: int = 0,
     stderr_log: Path | None = None,
     stderr_offset: int = 0,
+    resolved_url_out: list[str] | None = None,
 ) -> bool:
     """结合 HTTP 与本次启动日志轮询就绪状态，并监督启动进程存活。
 
     Vite 在缺失依赖时仍能启动 HTTP 服务并在 stdout 打印 ``Local:``，
     但 stderr 会输出 ``Cannot find module`` 编译错误。这里检查 stderr
     致命错误，避免将半死的 dev server 误判为就绪。
+    当 HTTP 探测通过回退地址（如 127.0.0.1）连通时，通过 ``resolved_url_out`` 回传可达地址。
     """
 
     deadline = time.monotonic() + SERVER_READY_TIMEOUT_SECONDS
@@ -766,27 +779,58 @@ def _wait_until_ready(
         if stdout_log is not None and _dev_server_log_is_ready(stdout_log, stdout_offset):
             # 默认端口可能属于其他应用，只有本轮日志就绪后才探测它发布的地址。
             actual_url = _resolve_actual_preview_url(stdout_log, stdout_offset, preview_url)
-            if _preview_is_ready(actual_url) or _dev_server_log_is_ready(stdout_log, stdout_offset):
+            reachable_url = _resolve_reachable_preview_url(actual_url)
+            if reachable_url is not None or _dev_server_log_is_ready(stdout_log, stdout_offset):
+                if resolved_url_out is not None and reachable_url:
+                    resolved_url_out.append(reachable_url)
                 return process.poll() is None
         time.sleep(SERVER_READY_INTERVAL_SECONDS)
     return False
 
 
-def _preview_is_ready(preview_url: str) -> bool:
-    """执行一次本地预览 HTTP 探测，并在 localhost 失败时回退 127.0.0.1 兼容 Linux IPv6 映射。"""
+def _loopback_fallback_url(preview_url: str) -> str | None:
+    """将 localhost 本地预览地址转换为等价的 127.0.0.1 地址，非 localhost 返回 None。"""
 
-    candidates = [preview_url]
-    if "://localhost:" in preview_url or preview_url.endswith("://localhost"):
-        candidates.append(preview_url.replace("://localhost", "://127.0.0.1", 1))
-    for candidate in candidates:
-        try:
-            with urlopen(candidate, timeout=2) as response:
-                return 200 <= response.status < 500
-        except HTTPError as exc:
-            return 200 <= exc.code < 500
-        except (OSError, URLError):
-            continue
-    return False
+    try:
+        parsed = urlsplit(preview_url)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"} or (parsed.hostname or "").lower() != "localhost":
+        return None
+    netloc = "127.0.0.1"
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
+def _resolve_reachable_preview_url(
+    preview_url: str,
+    *,
+    probe: Callable[[str], bool] | None = None,
+) -> str | None:
+    """依次探测原地址与 127.0.0.1 回退地址，返回实际可访问的预览地址。"""
+
+    if not preview_url:
+        return None
+    check = probe or _preview_is_ready
+    if check(preview_url):
+        return preview_url
+    fallback = _loopback_fallback_url(preview_url)
+    if fallback and fallback != preview_url and check(fallback):
+        return fallback
+    return None
+
+
+def _preview_is_ready(preview_url: str) -> bool:
+    """对单个本地预览地址执行一次 HTTP 探测，2xx-4xx 均视为服务已监听。"""
+
+    try:
+        with urlopen(preview_url, timeout=2) as response:
+            return 200 <= response.status < 500
+    except HTTPError as exc:
+        return 200 <= exc.code < 500
+    except (OSError, URLError):
+        return False
 
 
 def _dev_server_log_is_ready(stdout_log: Path, stdout_offset: int) -> bool:

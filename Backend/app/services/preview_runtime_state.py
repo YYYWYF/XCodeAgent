@@ -374,17 +374,21 @@ def read_logs(workspace: str | Path) -> dict[str, Any]:
 
 
 def _frontend_runtime_is_ready(root: Path, part: dict[str, Any]) -> bool:
-    """使用实时 HTTP 探测，并以本轮受管进程的启动日志作为受限降级证据。"""
+    """使用实时 HTTP 探测，并在 localhost 不可达但 127.0.0.1 可达时同步修正运行地址。"""
     from app.services.frontend_project_launcher import (
         _dev_server_log_is_ready,
         _dev_server_stderr_is_fatal,
-        _preview_is_ready,
+        _resolve_reachable_preview_url,
     )
 
     url = str(part.get("url") or "").strip()
     if not url:
         return False
-    if _preview_is_ready(url):
+    reachable_url = _resolve_reachable_preview_url(url)
+    if reachable_url is not None:
+        if reachable_url != url:
+            part["url"] = reachable_url
+            part["port"] = _port_from_url(reachable_url)
         return True
     # 桌面后端可能无法主动访问 Renderer 绑定的 loopback 端口。此时只有
     # 当前 PID 仍存活、Launcher 已完成 Ready 检查、本轮日志包含就绪标志且
@@ -417,16 +421,25 @@ def runtime_snapshot(workspace: str | Path, *, logs: bool = True) -> dict[str, A
                 if layer == "frontend":
                     if int((root / "frontend.pid").read_text(encoding="utf-8").strip()) != pid:
                         raise ProcessLookupError()
-                    from app.services.frontend_project_launcher import _resolve_actual_preview_url
+                    from app.services.frontend_project_launcher import (
+                        _loopback_fallback_url,
+                        _resolve_actual_preview_url,
+                    )
 
-                    # 当前存活 PID 的启动日志优先于推算端口，校准 HTTP 被旧项目响应的误绑定。
+                    # 当前存活 PID 的启动日志优先于推算端口，校准 HTTP 被旧项目响应的误绑定；
+                    # 若此前已收敛到同端口的 127.0.0.1 可达地址，则保留它，避免轮询反复覆写回 localhost。
+                    previous_url = str(part.get("url") or "").strip()
                     actual_url = _resolve_actual_preview_url(root / "frontend.stdout.log", 0, "")
                     if actual_url:
+                        if previous_url and previous_url == _loopback_fallback_url(actual_url):
+                            actual_url = previous_url
                         part.update(url=actual_url, port=_port_from_url(actual_url))
                         if value.get("status") == "running":
                             value["previewUrl"] = actual_url
                     if not _frontend_runtime_is_ready(root, part):
                         raise ProcessLookupError()
+                    if value.get("status") == "running" and part.get("url"):
+                        value["previewUrl"] = part["url"]
                 else:
                     record = read_backend_process_record(root / BACKEND_PROCESS_FILENAME)
                     if record is None or record.pid != pid:
