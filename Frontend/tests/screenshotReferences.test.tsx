@@ -170,7 +170,13 @@ test('页面参考区显示当前稿来源和下次绑定，缩略图只读原�
 test('未选择页面必须显式选图并保存稳定 pageId 与主要参考', async () => {
   await withReferences(async (root, saved) => {
     await act(async () => root.root.findAllByType(Button)[0].props.onClick())
-    await act(async () => root.root.findByType(Select).props.onChange('orders'))
+    const pageSelect = root.root.findByType(Select)
+    assert.deepEqual(
+      pageSelect.props.options,
+      pages.map((item) => ({ value: item.pageId, label: item.name })),
+      '选择页面下拉只显示页面名称，不拼接路由 URL'
+    )
+    await act(async () => pageSelect.props.onChange('orders'))
     await act(async () => root.root.findByType(Radio.Group).props.onChange({ target: { value: 'images' } }))
     const checkboxes = root.root.findAllByType('input').filter((input) => input.props.type === 'checkbox')
     assert.ok(checkboxes.length >= 2)

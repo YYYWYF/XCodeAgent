@@ -100,15 +100,13 @@ function MaterialResultBackToTop({ targetRef }: { targetRef: RefObject<HTMLDivEl
   </div>
 }
 
-/** 只在本次识别由非成功转为成功时自动展开，Effect 重放不覆盖用户的手动展开状态。 */
+/** 识别成功后默认保持收起，由用户按需点击展开；离开已识别状态时复位收起。 */
 function useRecognitionExpanded(status: RequirementImageDraft['status']): readonly [
   boolean, Dispatch<SetStateAction<boolean>>
 ] {
   const [expanded, setExpanded] = useState(false)
-  const previousStatus = useRef<RequirementImageDraft['status']>('pending')
   useEffect(() => {
-    if (status === 'recognized' && previousStatus.current !== 'recognized') setExpanded(true)
-    previousStatus.current = status
+    if (status !== 'recognized') setExpanded(false)
   }, [status])
   return [expanded, setExpanded] as const
 }

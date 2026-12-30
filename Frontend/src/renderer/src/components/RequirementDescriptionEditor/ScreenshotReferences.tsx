@@ -169,7 +169,7 @@ export function UiDesignScreenshotReferences({ pages, disabled }: {
       <div className={cx('ui-design-material-toolbar')}>
         <span>选择页面</span>
         <Select size="small" value={pageId} disabled={awaiting} onChange={setSelectedPageId}
-          options={pages.map((item) => ({ value: item.pageId, label: item.path ? `${item.name} · ${item.path}` : item.name }))} />
+          options={pages.map((item) => ({ value: item.pageId, label: item.name }))} />
         <span>下次生成：{nextLabel}{dirty ? '（有未保存修改）' : ''}</span>
       </div>
       <CurrentDesignSources page={page} references={references ?? []} />

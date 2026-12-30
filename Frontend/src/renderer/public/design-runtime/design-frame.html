@@ -58,11 +58,8 @@
     };
     DesignErrorBoundary.prototype.render = function () {
       if (this.state.error) {
-        return React.createElement(
-          'div',
-          { style: { padding: 24, color: '#cf1322', fontSize: 13, lineHeight: 1.6 } },
-          '设计稿渲染异常：' + ((this.state.error && this.state.error.message) || String(this.state.error))
-        );
+        // 渲染期异常已由 componentDidCatch 通知父窗口并覆盖展示卡通报错卡，iframe 内不再重复输出红字。
+        return null;
       }
       return this.props.children;
     };

@@ -1035,6 +1035,11 @@ test('HTML 识别结果不展示来源定位，普通 HTML 和 ZIP 条目保留�
         id: name, file: { name } as File, kind: 'html', status: 'recognized', evidence: { entries: [htmlEntry] }
       }
       await act(async () => { root = create(<MaterialFileRow {...props} draft={draft} />) })
+      assert.doesNotMatch(JSON.stringify(root.toJSON()), /页面展示学习阶段/, '识别成功默认保持收起')
+      const expand = root.root.findAllByType(Button).find((button) =>
+        button.props.children === '查看识别结果' || String(button.props.children).startsWith('查看 ZIP 条目')
+      )!
+      await act(async () => expand.props.onClick())
       const content = JSON.stringify(root.toJSON())
       for (const text of [htmlEntry.name, htmlEntry.observations, htmlEntry.visualNotes, ...htmlEntry.issues]) {
         assert.ok(content.includes(text), `识别结果仍应展示 ${text}`)
@@ -1059,6 +1064,11 @@ test('PRD 文档识别不展示来源定位，DOCX、Markdown 和 ZIP 保留结�
       await act(async () => {
         root = create(<MaterialFileRow draft={draft} onStart={() => {}} onStop={() => {}} onRemove={() => {}} />)
       })
+      assert.doesNotMatch(JSON.stringify(root.toJSON()), /学习流程与角色权限/, '文档识别成功默认保持收起')
+      const expand = root.root.findAllByType(Button).find((button) =>
+        button.props.children === '查看识别结果' || String(button.props.children).startsWith('查看 ZIP 条目')
+      )!
+      await act(async () => expand.props.onClick())
       const content = JSON.stringify(root.toJSON())
       for (const text of [entries[0].name, entries[0].observations, ...entries[0].issues]) {
         assert.ok(content.includes(text), `文档识别结果仍应展示 ${text}`)
@@ -1388,7 +1398,7 @@ test('识别规则默认最多一行，末尾展开收起仅改变说明并保�
   }
 })
 
-test('截图识别成功后自动展开摘要且允许手动收起', async () => {
+test('截图识别成功后默认收起摘要，支持手动展开与收起', async () => {
   const originalCreate = URL.createObjectURL
   const originalRevoke = URL.revokeObjectURL
   Object.assign(URL, { createObjectURL: () => 'blob:recognized-preview', revokeObjectURL: () => {} })
@@ -1401,7 +1411,10 @@ test('截图识别成功后自动展开摘要且允许手动收起', async () =>
   let root: ReactTestRenderer | undefined
   try {
     await act(async () => { root = create(<MaterialImageRow {...props} image={image} />) })
-    assert.match(JSON.stringify(root.toJSON()), /学习阶段与进度/, '识别成功默认展示识别内容')
+    assert.doesNotMatch(JSON.stringify(root.toJSON()), /学习阶段与进度/, '识别成功默认保持收起')
+    const expand = root.root.findAllByType(Button).find((button) => button.props.children === '查看识别结果')!
+    await act(async () => expand.props.onClick())
+    assert.match(JSON.stringify(root.toJSON()), /学习阶段与进度/, '点击查看识别结果后展示内容')
     assert.match(JSON.stringify(root.toJSON()), /参考页面名：/, '参考页面名标签保留只读展示')
     assert.match(JSON.stringify(root.toJSON()), /学习总览/, '模型识别的页面名保留展示')
     assert.equal(root.root.findAllByType('input').length, 0, '参考页面名不再提供编辑输入框')
@@ -1459,6 +1472,10 @@ test('各类材料结果底部图标按钮只滚回本材料，保留展开状�
     const rows = root.root.findAll((item) => item.type === 'li' && item.props.className?.includes('requirement-material-row'))
     assert.equal(rows.length, 4)
     for (const [index, row] of rows.entries()) {
+      const expandButton = row.findAllByType(Button).find((item) =>
+        item.props.children === '查看识别结果' || String(item.props.children).startsWith('查看 ZIP 条目')
+      )!
+      await act(async () => expandButton.props.onClick())
       const footer = row.find((item) => item.type === 'div' && item.props.className?.includes('requirement-material-result-footer'))
       const evidence = row.find((item) => item.type === 'div' && item.props.className?.includes('requirement-material-evidence'))
       assert.equal(evidence.children.at(-1), footer.parent, '按钮位于本材料完整结果的最底部')
@@ -1551,7 +1568,7 @@ test('所有识别阶段统一逐字波动，完整提示可朗读且失败、�
   }
 })
 
-test('新材料识别成功只展开当前材料，不改变其他材料的手动收起状态', async () => {
+test('新材料识别成功后默认保持收起，且不影响用户手动展开的其他材料', async () => {
   const releases: Array<() => void> = []
   const services = installServices(() => new Promise((resolve) => {
     releases.push(() => resolve({ requirementMaterial: { status: 'completed', entries } }))
@@ -1578,18 +1595,20 @@ test('新材料识别成功只展开当前材料，不改变其他材料的手�
     await settle()
     const rows = (): ReactTestInstance[] => root!.root.findAllByType(MaterialFileRow)
     const first = rows().find((row) => row.props.draft.file.name === '第一份.docx')!
-    const collapse = first.findAllByType(Button).find((button) => button.props.children === '收起结果')!
-    await act(async () => collapse.props.onClick())
-    assert.ok(first.findAllByType(Button).some((button) => button.props.children === '查看识别结果'))
-    assert.equal(releases.length, 1, '第一份收起时不应提前完成第二份')
+    assert.ok(first.findAllByType(Button).some((button) => button.props.children === '查看识别结果'),
+      '第一份识别成功后默认收起')
+    const expandFirst = first.findAllByType(Button).find((button) => button.props.children === '查看识别结果')!
+    await act(async () => expandFirst.props.onClick())
+    assert.ok(first.findAllByType(Button).some((button) => button.props.children === '收起结果'))
+    assert.equal(releases.length, 1, '第一份展开时不应提前完成第二份')
     await act(async () => releases.shift()!())
     await settle()
     const updatedFirst = rows().find((row) => row.props.draft.file.name === '第一份.docx')!
     const second = rows().find((row) => row.props.draft.file.name === '第二份.docx')!
-    assert.ok(updatedFirst.findAllByType(Button).some((button) => button.props.children === '查看识别结果'),
-      '第二份成功后第一份仍保持手动收起')
-    assert.ok(second.findAllByType(Button).some((button) => button.props.children === '收起结果'),
-      '只有本次成功的第二份自动展开')
+    assert.ok(updatedFirst.findAllByType(Button).some((button) => button.props.children === '收起结果'),
+      '第二份成功后第一份仍保持手动展开')
+    assert.ok(second.findAllByType(Button).some((button) => button.props.children === '查看识别结果'),
+      '新识别成功的第二份默认保持收起')
   } finally {
     if (root) await act(async () => root!.unmount())
     services.restore()
@@ -1956,7 +1975,9 @@ test('截图识别卡片展示润色摘要与 recognition 结构化明细，且�
   try {
     await act(async () => { root = create(<RequirementMaterialInputs value={[image]} description="初稿" />) })
     const row = root.root.findByType(MaterialImageRow)
-    assert.ok(row.findAllByType(Button).some((button) => button.props.children === '收起结果'), '已识别截图挂载后默认展开结果')
+    const expandButton = row.findAllByType(Button).find((button) => button.props.children === '查看识别结果')!
+    assert.ok(expandButton, '已识别截图挂载后默认保持收起')
+    await act(async () => expandButton.props.onClick())
     const text = JSON.stringify(root.toJSON())
     assert.match(text, /可见信息项：/)
     assert.match(text, /需求总数 43 项、总工作量 2145 人天/)
