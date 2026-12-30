@@ -151,6 +151,38 @@
   .rc-virtual-list-scrollbar-thumb { background: var(--wb-border-strong) !important; }
 }
 
+.@{class-prefix}-ui-design-artifact-mode-option {
+  display: block;
+  width: 100%;
+}
+.@{class-prefix}-ui-design-artifact-mode-default-text {
+  cursor: help;
+}
+// 生成方式「默认」说明浮层沿用工作台明暗两套主题令牌，不退回纯黑默认底色。
+.@{class-prefix}-ui-design-artifact-mode-tooltip {
+  max-width: 280px;
+
+  .ant-tooltip-inner {
+    padding: 8px 10px;
+    border: 1px solid var(--wb-border-strong, #d9cde8);
+    border-radius: 8px;
+    color: var(--wb-text, #2c1d3f);
+    background: var(--wb-surface, #ffffff);
+    box-shadow: var(--wb-shadow, 0 8px 24px rgba(44, 29, 63, 0.12));
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .ant-tooltip-arrow-content {
+    --antd-arrow-background-color: var(--wb-surface, #ffffff);
+    background: transparent;
+
+    &::before {
+      background: var(--wb-surface, #ffffff);
+    }
+  }
+}
+
 // 上传入口与选项列表分隔，沿用工作台紫色操作样式，不展示浏览器原生文件控件。
 .@{class-prefix}-ui-design-artifact-add-image {
   position: relative;

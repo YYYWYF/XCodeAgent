@@ -133,9 +133,6 @@ export function MaterialImageRow({ image, disabled, queued = false, progress, li
       <ImageThumbnail file={image.file} />
       <strong className={cx('requirement-material-name')} title={image.file.name}>{image.file.name}</strong>
       <MaterialStatus status={image.status} queued={queued} />
-      {image.status === 'pending' ? <Button size="small" style={{ borderRadius: 6 }} disabled={disabled || queued}
-        title={queued ? '当前识别结束后会自动开始，无需重复点击。' : '加入识别队列；若已有材料识别中，将等待其结束。'}
-        onClick={onStart}>{queued ? '已加入队列' : '开始识别'}</Button> : null}
       {image.status === 'recognizing' ? <Button className={cx('requirement-material-action', 'requirement-material-action--stop')}
         size="small" type="text" onClick={onStop}>停止识别</Button> : null}
       {image.status === 'failed' ? <Button size="small" style={{ borderRadius: 6 }} disabled={disabled} onClick={onStart}>重试识别</Button> : null}
@@ -144,7 +141,7 @@ export function MaterialImageRow({ image, disabled, queued = false, progress, li
       <RemoveMaterialButton disabled={disabled} onClick={onRemove} />
     </div>
     {image.status === 'pending' && queued ? <p className={cx('requirement-material-queue-hint')} aria-live="polite">
-      已加入识别队列，当前识别结束后会自动开始，无需重复点击。
+      已加入识别队列，当前识别结束后会自动开始。
     </p> : null}
     {image.status === 'recognizing' ? <>
       <MaterialRecognitionProgress message={progress || '正在识别…'} />
@@ -183,9 +180,6 @@ export function MaterialFileRow({ draft, disabled, queued = false, progress, liv
     <div ref={toolbarRef} className={cx('requirement-material-toolbar')}>
       <strong className={cx('requirement-material-name')} title={draft.file.name}>{draft.file.name}</strong>
       <MaterialStatus status={draft.status} queued={queued} />
-      {draft.status === 'pending' ? <Button size="small" style={{ borderRadius: 6 }} disabled={disabled || queued}
-        title={queued ? '当前识别结束后会自动开始，无需重复点击。' : '加入识别队列；若已有材料识别中，将等待其结束。'}
-        onClick={onStart}>{queued ? '已加入队列' : '开始识别'}</Button> : null}
       {draft.status === 'recognizing' ? <Button className={cx('requirement-material-action', 'requirement-material-action--stop')}
         size="small" type="text" onClick={onStop}>停止识别</Button> : null}
       {draft.status === 'failed' ? <Button size="small" style={{ borderRadius: 6 }} disabled={disabled} onClick={onStart}>重试识别</Button> : null}
@@ -194,7 +188,7 @@ export function MaterialFileRow({ draft, disabled, queued = false, progress, liv
       <RemoveMaterialButton disabled={disabled} onClick={onRemove} />
     </div>
     {draft.status === 'pending' && queued ? <p className={cx('requirement-material-queue-hint')} aria-live="polite">
-      已加入识别队列，当前识别结束后会自动开始，无需重复点击。
+      已加入识别队列，当前识别结束后会自动开始。
     </p> : null}
     {draft.status === 'recognizing' ? <>
       <MaterialRecognitionProgress message={progress || '正在识别…'} />

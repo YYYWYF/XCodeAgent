@@ -434,8 +434,12 @@ class LongMaterialRecognitionTests(unittest.IsolatedAsyncioTestCase):
         html_summary = _prompt(_RecognitionInput(name="board.html", kind="html", content="{}", phase="summary"))
         self.assertIn("触发元素 + 触发方式", html_fragment)
         self.assertIn("pointerdown", html_fragment)
+        self.assertIn("必须经过润色", html_fragment)
         self.assertIn("触发元素 + 触发方式", html_summary)
         self.assertIn("侧栏/抽屉/弹窗", html_summary)
+        self.assertIn("业务人员一眼能看懂的中文需求说明", html_summary)
+        doc_fragment = _prompt(_RecognitionInput(name="prd.docx", kind="document", content="内容", phase="fragment"))
+        self.assertIn("必须经过润色", doc_fragment)
 
 
 class _StalledStream(_StreamBase):

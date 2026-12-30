@@ -15,7 +15,10 @@ from app.services.prd_progress import progress
 from app.services.prd_projection import prd_review_diff
 from app.services.prd_repair_draft import REJECTED_MESSAGE, RepairDraft, clear_repair, take_repair_draft
 from app.services.run_workers import is_run_cancelled_error
-from app.services.requirement_materials import read_requirement_materials
+from app.services.requirement_materials import (
+    read_requirement_document_materials,
+    read_requirement_materials,
+)
 from app.workspace.prd_documents import (
     LOCK, PENDING, PRD, PRODUCT, persist_prd, prepare_prd, read_prd, validate_prd_paths,
 )
@@ -84,10 +87,12 @@ def generate_document(state: dict) -> dict:
         # 旧版只有两份结构化事实。单独传入，澄清时不把旧 JSON 追加到累计用户请求中。
         from app.agents.main.legacy_planning import product_context
         capabilities += product_context(legacy.spec, legacy.plan)
-    # 只读本次规划线程的候选，同批联合识别内容去重，用户原文与修订基线保持不变。
-    images = read_requirement_materials(
-        state.get("workspace", ""), state.get("active_thread_id", ""),
-    ) if state.get("workflow_scope") == "application_planning" else []
+    # 只读本次规划线程已识别并落盘的材料（截图、PRD 文档与 HTML 原型），用户原文与修订基线保持不变。
+    is_planning = state.get("workflow_scope") == "application_planning"
+    workspace_path = state.get("workspace", "")
+    active_thread_id = state.get("active_thread_id", "")
+    images = read_requirement_materials(workspace_path, active_thread_id) if is_planning else []
+    documents = read_requirement_document_materials(workspace_path, active_thread_id) if is_planning else []
     observations, seen = [], set()
     for image in images:
         key = json.dumps(image.recognition, ensure_ascii=False, sort_keys=True) if image.recognition else ""
@@ -96,10 +101,37 @@ def generate_document(state: dict) -> dict:
             seen.add(key)
         observations.append({
             "name": image.name, "pageName": image.page_name, "observations": image.observations,
+            **({"visualNotes": image.visual_notes} if image.visual_notes else {}),
             **({} if duplicate else {"recognition": image.recognition}),
         })
-    material_context = {"screenshot_observations": tuple(observations)} if observations else {}
-    context = "\n".join((request, capabilities, json.dumps(observations, ensure_ascii=False, sort_keys=True)))
+    document_observations = []
+    for document in documents:
+        # 仅保留高确定性的事实条目，避免推断噪音膨胀上下文，同时保留 HTML 交互触发链等关键细节。
+        facts = [
+            item["text"].strip()[:4000]
+            for item in document.source_locations
+            if isinstance(item, dict) and item.get("certainty") == "fact" and isinstance(item.get("text"), str) and item["text"].strip()
+        ]
+        deduped_facts = list(dict.fromkeys(facts))[:120]
+        document_observations.append({
+            "name": document.name,
+            "kind": document.kind,
+            "observations": document.observations,
+            **({"visualNotes": document.visual_notes} if document.visual_notes else {}),
+            **({"issues": document.issues} if document.issues else {}),
+            **({"facts": deduped_facts} if deduped_facts else {}),
+        })
+    material_context: dict[str, Any] = {}
+    if observations:
+        material_context["screenshot_observations"] = tuple(observations)
+    if document_observations:
+        material_context["document_observations"] = tuple(document_observations)
+    context = "\n".join((
+        request,
+        capabilities,
+        json.dumps(observations, ensure_ascii=False, sort_keys=True),
+        json.dumps(document_observations, ensure_ascii=False, sort_keys=True),
+    ))
     # 应用配置只参与重试指纹，需求阶段继续保留用户语义，能力开关由技术规划核验。
     config = _config_fingerprint_payload(read_application_config(root.parent)) if (root / "application.json").is_file() else {}
     inputs = sha256(json.dumps([context, config], sort_keys=True).encode("utf-8")).hexdigest()

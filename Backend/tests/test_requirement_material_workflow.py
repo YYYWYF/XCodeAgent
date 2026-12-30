@@ -62,9 +62,22 @@ class RequirementMaterialMergedWorkflowTests(unittest.TestCase):
         }
 
     def test_materials_reach_real_merged_node_and_joint_confirmation(self):
-        """联合候选只注入一次，图片来源分别保留，确认前不存在正式原稿。"""
+        """已识别的截图与 PRD/HTML 材料结果一并进入需求分析上下文，联合候选去重且保留用户原文。"""
         from app.graph.nodes.requirements import requirements
         from app.graph.nodes.merged_prd import review_document
+
+        document = RequirementDocumentRecord(
+            materialId="d" * 64, name="排期原型.html", kind="html",
+            relativePath="inputs/materials/board.html", mediaType="text/html", sha256="d" * 64, size=256,
+            observations="面向排期评审的甘特工作台，支持筛选、顺排与回写确认。",
+            visualNotes="顶栏加六张指标卡与横向时间轴。",
+            issues=["确认封网日期口径"],
+            sourceLocations=[
+                {"text": "单击排期条展开右侧详情抽屉", "source": "行 120", "certainty": "fact"},
+                {"text": "推测可能支持键盘删除", "source": "行 150", "certainty": "inference"},
+            ],
+        )
+        write_requirement_materials(self.root, "design-thread", self.records, [document])
 
         with patch("app.agents.main.merged_prd.create_chat_model") as factory, \
              patch("app.graph.nodes.requirements.analyze_requirements_with_chat_model") as old:
@@ -76,6 +89,10 @@ class RequirementMaterialMergedWorkflowTests(unittest.TestCase):
             self.assertEqual(prompt.count("joint-material-candidate"), 1)
             self.assertIn("参考1.png", prompt)
             self.assertIn("参考2.png", prompt)
+            self.assertIn("排期原型.html", prompt)
+            self.assertIn("面向排期评审的甘特工作台", prompt)
+            self.assertIn("单击排期条展开右侧详情抽屉", prompt)
+            self.assertNotIn("推测可能支持键盘删除", prompt)
             self.assertIn("保留用户原始需求", prompt)
             old.assert_not_called()
             self.assertFalse((self.root / PRODUCT).exists())
@@ -87,9 +104,15 @@ class RequirementMaterialMergedWorkflowTests(unittest.TestCase):
             self.assertEqual(read_prd(self.root).text, MARKDOWN)
 
     def test_materials_reach_markdown_revision_without_changing_formal_baseline(self):
-        """已有原稿仍提交 MarkdownEditBatch；材料不写入原稿或替代用户修改要求。"""
+        """已有原稿仍提交 MarkdownEditBatch；截图与文档材料均进入修订上下文且不改写正式基线。"""
         from app.graph.nodes.requirements import requirements
 
+        document = RequirementDocumentRecord(
+            materialId="e" * 64, name="需求说明.docx", kind="document",
+            relativePath="inputs/materials/spec.docx", mediaType="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            sha256="e" * 64, size=128, observations="润色后的业务流程与校验规则。", visualNotes="",
+        )
+        write_requirement_materials(self.root, "design-thread", self.records, [document])
         persist_prd(self.root, prepare_prd(self.root, MARKDOWN, confirmed=True), promote=True)
         original = (self.root / "specs/product.md").read_bytes()
         self.state.update(read_prd(self.root).fields(self.root))
@@ -102,6 +125,8 @@ class RequirementMaterialMergedWorkflowTests(unittest.TestCase):
             message = editor.invoke.call_args.args[0][1].content
             self.assertIn(MARKDOWN, message)
             self.assertEqual(message.count("joint-material-candidate"), 1)
+            self.assertIn("需求说明.docx", message)
+            self.assertIn("润色后的业务流程与校验规则。", message)
             self.assertFalse(result["requirements_confirmed"])
             self.assertIn("大于 100", Path(result["requirement_spec_path"]).read_text(encoding="utf-8"))
             self.assertEqual((self.root / "specs/product.md").read_bytes(), original)

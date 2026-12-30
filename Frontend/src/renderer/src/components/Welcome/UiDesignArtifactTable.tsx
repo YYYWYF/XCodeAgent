@@ -17,6 +17,7 @@ import { UiDesignScreenshotReferenceBadge } from '../RequirementDescriptionEdito
 import './UiDesignArtifactTable.less'
 
 const { Text } = Typography
+const DEFAULT_MODE_TOOLTIP = '不参考任何材料（包括PRD文档、HTML原型、UI截图）以及页面模板'
 
 type PageDesign = {
   pageId?: string
@@ -456,8 +457,20 @@ export default function UiDesignArtifactTable({
           if (page.status !== 'confirmed' && !page.code && !page.template_id && !(page.screenshot_material_ids?.length)) {
             return <Text type="secondary">—</Text>
           }
+          if (mode === 'default') {
+            return (
+              <Tooltip
+                mouseEnterDelay={0.15}
+                overlayClassName={cx('ui-design-artifact-mode-tooltip')}
+                placement="right"
+                title={DEFAULT_MODE_TOOLTIP}
+              >
+                <Text className={cx('ui-design-artifact-source-text', 'ui-design-artifact-mode-default-text')}>默认</Text>
+              </Tooltip>
+            )
+          }
           return <Text className={cx('ui-design-artifact-source-text')}>
-            {mode === 'reference' ? '原型或 UI 截图' : mode === 'template' ? '页面模板' : '默认'}
+            {mode === 'reference' ? '原型或 UI 截图' : '页面模板'}
           </Text>
         }
         const generating = actingPageIds.includes(pageId) || pageId === adjustingPageId ||
@@ -471,7 +484,20 @@ export default function UiDesignArtifactTable({
           popupClassName={cx('ui-design-artifact-select-popup')}
           suffixIcon={<DownOutlined />}
           options={[
-            { value: 'default', label: '默认' },
+            {
+              value: 'default',
+              title: '',
+              label: (
+                <Tooltip
+                  mouseEnterDelay={0.15}
+                  overlayClassName={cx('ui-design-artifact-mode-tooltip')}
+                  placement="right"
+                  title={DEFAULT_MODE_TOOLTIP}
+                >
+                  <span className={cx('ui-design-artifact-mode-option')}>默认</span>
+                </Tooltip>
+              )
+            },
             { value: 'template', label: '页面模板' },
             { value: 'reference', label: '原型或 UI 截图' }
           ]}

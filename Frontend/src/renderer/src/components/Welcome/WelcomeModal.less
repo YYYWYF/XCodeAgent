@@ -87,7 +87,22 @@
 
     .ant-btn-primary {
       min-width: 148px;
-      box-shadow: 0 8px 22px rgba(139, 92, 246, 0.24);
+
+      &:not([disabled]) {
+        box-shadow: 0 8px 22px rgba(139, 92, 246, 0.24);
+      }
+
+      &[disabled],
+      &[disabled]:hover,
+      &[disabled]:focus,
+      &[disabled]:active {
+        color: rgba(247, 241, 252, 0.42);
+        border-color: rgba(178, 160, 194, 0.24);
+        background: rgba(178, 160, 194, 0.14);
+        box-shadow: none;
+        text-shadow: none;
+        cursor: not-allowed;
+      }
     }
   }
 
@@ -188,6 +203,20 @@
     --modal-info: #2f6edb;
     --modal-field: #fdfbfe;
     --modal-shadow: 0 28px 80px rgba(77, 42, 107, 0.18);
+
+    .ant-modal-footer {
+      .ant-btn-primary[disabled],
+      .ant-btn-primary[disabled]:hover,
+      .ant-btn-primary[disabled]:focus,
+      .ant-btn-primary[disabled]:active {
+        color: rgba(44, 29, 63, 0.36);
+        border-color: #ddd6e6;
+        background: #f2eff6;
+        box-shadow: none;
+        text-shadow: none;
+        cursor: not-allowed;
+      }
+    }
 
     .ant-modal-mask {
       background: rgba(43, 24, 58, 0.34);

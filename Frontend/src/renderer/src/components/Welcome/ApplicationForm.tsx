@@ -212,27 +212,22 @@ export default function ApplicationForm({
           className={cx('application-form-scenario')}
           label="应用需求描述"
           name="senario"
-          required={!isSettingsMode}
           rules={isSettingsMode ? undefined : [{
-            /** 统一在可见需求项上展示材料未识别/未合并与需求描述必填/超长提示，避免错误仅落在隐藏字段上不可见。 */
+            /** 应用需求描述为选填；此处统一在可见需求项上展示识别中拦截与 20,000 字上限校验。 */
             validator: (_rule, value?: string) => {
               const currentImages = (form.getFieldValue('requirementImages') as ApplicationDraft['requirementImages']) ?? []
               const currentFiles = (form.getFieldValue('requirementFiles') as ApplicationDraft['requirementFiles']) ?? []
-              const merged = Boolean(form.getFieldValue('requirementMaterialsMerged'))
-              const materialError = validateRequirementMaterialsError(currentImages, currentFiles, merged)
+              const materialError = validateRequirementMaterialsError(currentImages, currentFiles)
               if (materialError) return Promise.reject(new Error(materialError))
               if ((value?.length ?? 0) > MAX_REQUIREMENT_DESCRIPTION_LENGTH) {
                 return Promise.reject(
                   new Error(`应用需求描述最多支持 ${MAX_REQUIREMENT_DESCRIPTION_LENGTH.toLocaleString('en-US')} 字，请精简后再创建。`)
                 )
               }
-              if (!value?.trim()) {
-                return Promise.reject(new Error('请输入应用需求描述。'))
-              }
               return Promise.resolve()
             }
           }]}
-          dependencies={isSettingsMode ? undefined : ['requirementImages', 'requirementFiles', 'requirementMaterialsMerged']}
+          dependencies={isSettingsMode ? undefined : ['requirementImages', 'requirementFiles']}
         >
           {isSettingsMode ? <RequirementDescriptionEditor readOnly rows={18} /> :
             <ApplicationRequirementMaterialsFields form={form} disabled={disabled} />}

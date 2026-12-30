@@ -90,8 +90,8 @@ test('真实 ApplicationForm 注册文件和合并标记，识别后必须合并
       .find((item) => String(item.props.className).includes('requirement-editor-heading'))
     assert.ok(heading, '编辑器标题行存在')
     assert.deepEqual(heading.findAllByType(Button).map((button) => String(button.props.children)),
-      ['填写指引', 'PRD 文档', 'HTML 原型', 'UI 截图', '开始识别（0）'],
-      '填写指引与完整材料操作区位于同一标题行')
+      ['填写指引', 'PRD 文档', 'HTML 原型', 'UI 截图'],
+      '填写指引与三类材料上传入口位于同一标题行，无需手动开始识别按钮')
     assert.match(heading.props.className, /requirement-editor-heading--with-leading/)
     assert.ok(!heading.findAllByType(Button).some((button) => button.props['aria-label'] === '放大编辑'))
     const orderedLabels = ['填写指引', 'PRD 文档', 'HTML 原型', 'UI 截图'].map((label) => actionLabels.indexOf(label))
@@ -115,12 +115,8 @@ test('真实 ApplicationForm 注册文件和合并标记，识别后必须合并
       (item.type === 'span' && item.children.join('') === '添加需求材料') ||
       (item.type === Button && item.props.children === 'PRD 文档'))
     assert.equal(uploadSequence[0].type, 'span', '添加需求材料位于 PRD 文档按钮之前')
-    assert.ok(!uploadToolbar.findAllByType(Button).some((button) => String(button.props.children).startsWith('开始识别（')),
-      '开始识别位于上传底色框外')
-    const startButton = root.root.findByType(RequirementMaterialInputs).findAllByType(Button)
-      .find((button) => String(button.props.children).startsWith('开始识别（'))!
-    assert.match(startButton.props.className, /requirement-material-start/)
-    assert.ok(!startButton.props.icon, '开始识别不显示图标')
+    assert.ok(!root.root.findByType(RequirementMaterialInputs).findAllByType(Button)
+      .some((button) => String(button.props.children).startsWith('开始识别')), '移除手动开始识别按钮')
     const picker = root.root.findByType(RequirementMaterialInputs).findAllByType('input').filter((input) => input.props.type === 'file')[1]
     const file = { name: '需求.docx', type: '', size: 4, lastModified: 1 } as File
     await act(async () => picker.props.onChange({ target: { files: [file], value: '' } }))
@@ -129,41 +125,22 @@ test('真实 ApplicationForm 注册文件和合并标记，识别后必须合并
       .find((item) => String(item.props.className).includes('requirement-materials--embedded'))
     assert.ok(materialRegion, '上传按钮下方显示完整材料识别区域')
     assert.ok(materialRegion.findAllByType('strong').some((item) => item.children.join('').includes('需求.docx')))
-    assert.ok(materialRegion.findAllByType('span').some((item) => String(item.props.className).includes('requirement-material-status--pending')))
     assert.ok(!root.root.findByType(RequirementMaterialInputs).findAllByType('ul')
       .some((item) => String(item.props.className).includes('requirement-material-summary')), '不再显示旧的文件名摘要')
     const inputRegions = root.root.findByType(RequirementMaterialInputs).findAll((item) =>
       item.type === 'textarea' || (item.type === 'div' && String(item.props.className).includes('requirement-materials--embedded')))
     assert.ok(String(inputRegions[0].props.className).includes('requirement-materials--embedded'), '完整识别区域位于大输入框之前')
-    assert.equal(requests.length, 0, '上传后等待用户显式开始')
-    const start = root.root.findByType(RequirementMaterialInputs).findAllByType(Button)
-      .find((button) => String(button.props.children).startsWith('开始识别（'))!
-    assert.equal(start.props.style.color, 'var(--modal-accent)')
-    assert.equal(start.props.style.boxShadow, 'none', '开始识别不显示外阴影')
-    assert.equal(start.props.style.textShadow, 'none', '去掉 antd primary 默认文字阴影，避免文字发虚')
-    assert.equal(start.props.style.background, 'color-mix(in srgb, var(--modal-accent) 14%, var(--modal-surface))',
-      '开始识别使用浅紫底而不是深紫填充')
-    await act(async () => start.props.onClick())
-    await settle()
-    assert.equal(form.getFieldValue('requirementFiles')[0].status, 'recognized')
+    assert.equal(form.getFieldValue('requirementFiles')[0].status, 'recognized', '上传后自动触发并完成识别')
     assert.match(JSON.stringify(root.toJSON()), /需求.docx/)
     assert.equal(requests.length, 1)
     assert.equal(form.getFieldValue('senario'), '原始需求')
-    await act(async () => { await assert.rejects(form.validateFields(['requirementImages'])) })
-    assert.match(form.getFieldError('requirementImages')[0], /材料合并/)
-    const merge = root.root.findByType(RequirementMaterialInputs).findAllByType(Button).find((button) => button.props.children === '材料合并')!
-    await act(async () => { await merge.props.onClick() })
-    await settle()
-    assert.ok(!root.root.findByType(RequirementMaterialInputs).findAllByType(Modal)
-      .some((item) => item.props.title === '合并到应用需求描述'), '合并不再打开预览弹窗')
-    assert.equal(form.getFieldValue('requirementMaterialsMerged'), true)
-    assert.match(form.getFieldValue('senario'), /学习流程/)
+    assert.ok(!root.root.findByType(RequirementMaterialInputs).findAllByType(Button).some((button) => button.props.children === '材料合并'),
+      '不再需要或显示材料合并按钮')
     await act(async () => { await form.validateFields(['requirementImages', 'senario']) })
     const schema = buildApplicationSchema(form.getFieldsValue(true) as ApplicationDraft)
-    for (const key of ['requirementImages', 'requirementFiles', 'requirementMaterialsMerged']) assert.ok(!(key in schema))
+    for (const key of ['requirementImages', 'requirementFiles']) assert.ok(!(key in schema))
     await act(async () => { form.resetFields() })
     assert.deepEqual(form.getFieldValue('requirementFiles'), [])
-    assert.equal(form.getFieldValue('requirementMaterialsMerged'), false)
     assert.doesNotMatch(JSON.stringify(root.toJSON()), /需求.docx/)
     await act(async () => { root!.unmount(); root = create(<Host />) })
     assert.deepEqual(form.getFieldValue('requirementFiles'), [], '关闭重开没有旧材料')
@@ -229,18 +206,27 @@ test('真实创建动作提交已合并材料，不启用孺牛且关闭重开�
     await act(async () => root!.root.findAllByType(Button).find((button) => button.props.children === '新建应用')!.props.onClick())
     const form = root.root.findByType(ApplicationForm).props.form as FormInstance<ApplicationDraft>
     // 孺牛与认证不在新建弹窗启用；本用例验证材料不会改动初始化配置。
-    await act(async () => form.setFieldsValue({ appName: '示例', projectPath: '/local/application', senario: '合并后的需求', repoUrl: '' }))
+    await act(async () => form.setFieldsValue({ appName: '示例', projectPath: '/local/application', senario: '用户需求描述', repoUrl: '' }))
     const file = { name: '需求.docx', type: '', size: 4 } as File
+    const failedFile = { name: '损坏.md', type: '', size: 4 } as File
     await act(async () => form.setFields([
-      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'recognized', evidence: { entries } }] },
-      { name: 'requirementMaterialsMerged', value: true }
+      {
+        name: 'requirementFiles',
+        value: [
+          { id: 'doc', file, kind: 'document', status: 'recognized', evidence: { entries } },
+          { id: 'bad', file: failedFile, kind: 'document', status: 'failed', error: '解析失败' }
+        ]
+      }
     ]))
     const createModal = root.root.findAllByType(Modal).find((modal) => modal.props.okText === '创建并规划页面')!
+    assert.equal(createModal.props.okButtonProps.disabled, false, '失败材料不阻塞创建')
     await act(async () => { await createModal.props.onOk() })
     await settle()
     const action = requests.find((request) => request.applicationLifecycle)?.applicationLifecycle as Record<string, unknown>
     assert.ok(action, '实际创建按钮发起初始化')
-    assert.equal((action.requirementFiles as Array<{ name: string }>)[0].name, '需求.docx')
+    const submittedFiles = action.requirementFiles as Array<{ name: string }>
+    assert.equal(submittedFiles.length, 1, '识别失败的材料自动忽略，不提交给后端或进入上下文')
+    assert.equal(submittedFiles[0].name, '需求.docx')
     assert.deepEqual((action.configuration as typeof disk).runiu, { enabled: false })
     assert.equal((action.configuration as typeof disk).auth.enable, false)
     assert.ok(!('requirementFiles' in disk))
@@ -248,7 +234,6 @@ test('真实创建动作提交已合并材料，不启用孺牛且关闭重开�
     await act(async () => createModal.props.afterClose())
     await act(async () => root!.root.findAllByType(Button).find((button) => button.props.children === '新建应用')!.props.onClick())
     assert.deepEqual(form.getFieldValue('requirementFiles'), [])
-    assert.equal(form.getFieldValue('requirementMaterialsMerged'), false)
   } finally {
     if (root) await act(async () => root!.unmount())
     restore()
@@ -275,10 +260,6 @@ test('关闭真实材料表单中止在途识别，重开不接收旧结果', as
     await act(async () => { root = create(<Host />) })
     const picker = root.root.findByType(RequirementMaterialInputs).findAllByType('input').filter((input) => input.props.type === 'file')[1]
     await act(async () => picker.props.onChange({ target: { files: [{ name: '旧.md', type: 'text/markdown', size: 4, lastModified: 1 }], value: '' } }))
-    await settle()
-    const start = root.root.findByType(RequirementMaterialInputs).findAllByType(Button)
-      .find((button) => String(button.props.children).startsWith('开始识别（'))!
-    await act(async () => start.props.onClick())
     await settle()
     assert.equal(form.getFieldValue('requirementFiles')[0].status, 'recognizing')
     await act(async () => root!.unmount())
@@ -321,8 +302,7 @@ test('ZIP 展开条目超过 64 份时表单校验阻止提交创建', async () 
   try {
     await act(async () => { root = create(<Host />) })
     await act(async () => form.setFields([
-      { name: 'requirementFiles', value: [makeZip('z1', 32), makeZip('z2', 32), makeZip('z3', 1)] },
-      { name: 'requirementMaterialsMerged', value: true }
+      { name: 'requirementFiles', value: [makeZip('z1', 32), makeZip('z2', 32), makeZip('z3', 1)] }
     ]))
     await assert.rejects(
       () => form.validateFields(['requirementImages']),
@@ -360,7 +340,7 @@ test('应用需求描述超过 20,000 字时表单校验阻止提交，精简后
   }
 })
 
-test('未上传材料空描述提示输入需求，已识别材料未点合并时可见需求项与创建动作均明确提示点击材料合并', async () => {
+test('应用需求描述选填，识别中禁用创建按钮，识别成功或失败不再阻塞创建', async () => {
   const requests: Record<string, unknown>[] = []
   const warnings: string[] = []
   const originalWarning = message.warning
@@ -387,33 +367,45 @@ test('未上传材料空描述提示输入需求，已识别材料未点合并�
     await act(async () => { root = create(<CreateApplicationAction theme="light" onStartPlanning={() => {}} />) })
     await act(async () => root!.root.findAllByType(Button).find((button) => button.props.children === '新建应用')!.props.onClick())
     const form = root!.root.findByType(ApplicationForm).props.form as FormInstance<ApplicationDraft>
-    const createModal = root!.root.findAllByType(Modal).find((modal) => modal.props.okText === '创建并规划页面')!
+    const getCreateModal = () => root!.root.findAllByType(Modal).find((modal) => modal.props.okText === '创建并规划页面')!
+    // 刚打开弹窗时项目目录与应用名称未填，创建按钮应禁用灰化并给出原因提示。
+    assert.equal(getCreateModal().props.okButtonProps.disabled, true)
+    assert.match(String(getCreateModal().props.okButtonProps.title), /项目创建位置/)
+
+    // 1. 填好项目目录与应用名称后，应用需求描述留空也可通过校验、创建按钮可用。
     await act(async () => form.setFieldsValue({ appName: '排期台', projectPath: '/local/app', senario: '', repoUrl: '' }))
+    await form.validateFields(['senario'])
+    assert.equal(getCreateModal().props.okButtonProps.disabled, false, '应用需求描述不必填，留空时按钮应可用')
+    assert.equal(getCreateModal().props.okButtonProps.title, undefined)
 
-    // 1. 未上传任何材料且需求描述为空：可见 senario 字段提示输入需求描述，并给出顶部提示。
-    await act(async () => { await createModal.props.onOk() })
-    assert.deepEqual(form.getFieldError('senario'), ['请输入应用需求描述。'])
-    assert.equal(warnings[warnings.length - 1], '请输入应用需求描述。')
-    assert.equal(requests.some((req) => Boolean(req.applicationLifecycle)), false)
-
-    // 2. 已上传待识别材料：可见 senario 字段提示先点击开始识别。
+    // 2. 若存在识别中材料，底部创建按钮必须禁用灰化，尝试提交会阻止并提示。
     const file = { name: '需求.docx', type: '', size: 4 } as File
     await act(async () => form.setFields([
-      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'pending' }] },
-      { name: 'requirementMaterialsMerged', value: false }
+      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'recognizing' }] }
     ]))
-    await act(async () => { await createModal.props.onOk() })
-    assert.match(form.getFieldError('senario')[0], /开始识别/)
-
-    // 3. 材料已识别成功但未点「材料合并」：可见 senario 字段与顶部提示明确提醒点击「材料合并」，且不发起创建。
-    await act(async () => form.setFields([
-      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'recognized', evidence: { entries } }] },
-      { name: 'requirementMaterialsMerged', value: false }
-    ]))
-    await act(async () => { await createModal.props.onOk() })
-    assert.match(form.getFieldError('senario')[0], /材料合并/)
-    assert.match(warnings[warnings.length - 1], /材料合并/)
+    await settle()
+    assert.equal(getCreateModal().props.okButtonProps.disabled, true, '有材料仍在识别中时必须禁用创建按钮')
+    assert.match(String(getCreateModal().props.okButtonProps.title), /材料正在识别中/)
+    await act(async () => { await getCreateModal().props.onOk() })
+    assert.match(warnings[warnings.length - 1], /材料正在识别中/)
     assert.equal(requests.some((req) => Boolean(req.applicationLifecycle)), false)
+
+    // 3. 材料识别失败（无识别中材料）：不影响创建按钮状态，按钮恢复可用。
+    await act(async () => form.setFields([
+      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'failed', error: '网络超时' }] }
+    ]))
+    await settle()
+    assert.deepEqual(form.getFieldError('senario'), [])
+    assert.equal(getCreateModal().props.okButtonProps.disabled, false, '没有识别中材料时失败项不阻塞创建按钮')
+    assert.equal(getCreateModal().props.okButtonProps.title, undefined)
+
+    // 4. 仅上传已识别成功的材料且不写需求描述：按钮可用、可直接创建。
+    await act(async () => form.setFields([
+      { name: 'requirementFiles', value: [{ id: 'doc', file, kind: 'document', status: 'recognized', evidence: { entries } }] }
+    ]))
+    await settle()
+    assert.deepEqual(form.getFieldError('senario'), [])
+    assert.equal(getCreateModal().props.okButtonProps.disabled, false)
   } finally {
     message.warning = originalWarning
     if (root) await act(async () => root!.unmount())

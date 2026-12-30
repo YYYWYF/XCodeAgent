@@ -23,29 +23,6 @@
     font-size: 12px;
     white-space: nowrap;
   }
-
-  .@{class-prefix}-requirement-material-start.ant-btn {
-    flex: 0 0 auto;
-    align-self: stretch;
-    min-width: 0;
-    min-height: 0;
-    height: auto;
-    margin-inline-start: -1px;
-    padding-inline: 4px;
-    border-color: var(--material-action-border);
-    border-radius: 0 8px 8px 0;
-    font-weight: 600;
-    white-space: nowrap;
-
-    // 禁用态（未添加材料时）不能用 antd 默认的低对比灰字，否则文字发虚看不清。
-    // 用弹窗语义色把文字提到清晰可读的对比度，同时保持"不可点"的视觉暗示。
-    &:disabled {
-      color: var(--modal-text-secondary);
-      background: color-mix(in srgb, var(--modal-accent) 14%, var(--modal-surface));
-      border-color: var(--material-action-border);
-      opacity: 1;
-    }
-  }
 }
 .@{class-prefix}-requirement-material-upload-group {
   display: flex;
@@ -67,7 +44,7 @@
   align-self: flex-start;
   padding: 6px;
   border: 1px solid var(--material-action-border);
-  border-radius: 8px 0 0 8px;
+  border-radius: 8px;
   background: transparent;
 }
 .@{class-prefix}-requirement-material-action.ant-btn {
@@ -368,26 +345,7 @@
   }
 }
 
-.@{class-prefix}-requirement-material-merge {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin-top: 12px;
-  color: var(--modal-text-secondary);
-}
-
-.@{class-prefix}-requirement-material-merge-progress {
-  color: var(--modal-text-secondary, var(--wb-text-secondary));
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.@{class-prefix}-requirement-material-merge-error {
-  margin-top: 8px;
-}
-
-// 材料识别/合并中的模型思考与正文折叠预览，采用无边框轻量层级，复用弹窗与工作台明暗主题变量。
+// 材料识别中的模型思考与正文折叠预览，采用无边框轻量层级，复用弹窗与工作台明暗主题变量。
 .@{class-prefix}-requirement-material-live-drawer {
   margin-top: 4px;
 

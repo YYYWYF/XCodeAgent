@@ -66,13 +66,6 @@ function installServices(onRequest?: (props: Record<string, unknown>) => unknown
   return { requests, restore: () => { Object.assign(globalThis, { fetch: originalFetch, FileReader: originalReader }); restoreDom() } }
 }
 
-/** 查找当前全部待识别材料的统一开始按钮。 */
-function startAllButton(root: ReactTestRenderer): ReactTestInstance {
-  const button = root.root.findAllByType(Button).find((item) => String(item.props.children).startsWith('开始识别（'))
-  assert.ok(button, '材料表单应提供统一开始识别按钮')
-  return button
-}
-
 test('已落盘材料浏览独立走 AG-UI，按应用身份与材料标识读取且 HTML 使用受限配置', async () => {
   const scope = { workspaceRoot: '/local/application', applicationId: 'app' }
   const metadata = { materialId: 'a'.repeat(64), name: 'index.html', kind: 'html', mediaType: 'text/html',
@@ -1079,109 +1072,29 @@ test('PRD 文档识别不展示来源定位，DOCX、Markdown 和 ZIP 保留结�
   }
 })
 
-test('实际材料表单点击后才开始识别，合并直接更新原需求且不打开预览', async () => {
-  const services = installServices((props) => props.requirementMaterialMerge ? {
-    requirementMaterial: { status: 'completed', description: '原始需求\n学习流程与角色权限' }
-  } : undefined)
+test('实际材料表单上传后自动开始识别，不再渲染材料合并按钮且不改写原需求', async () => {
+  const services = installServices(() => undefined)
   let root: ReactTestRenderer | undefined
   try {
-    /** 用真实受控状态模拟 ApplicationForm 与三个材料字段的连接。 */
+    /** 用真实受控状态模拟 ApplicationForm 与材料字段的连接。 */
     function Host(): ReactElement {
       const [images, setImages] = useState<RequirementImageDraft[]>([])
       const [files, setFiles] = useState<RequirementFileDraft[]>([])
-      const [description, setDescription] = useState('原始需求')
-      const [merged, setMerged] = useState(false)
       return <><RequirementMaterialInputs value={images} onChange={setImages} files={files} onFilesChange={setFiles}
-        description={description} onDescriptionChange={setDescription} onMergedChange={setMerged} />
-        <output>{JSON.stringify({ description, merged, status: files[0]?.status })}</output></>
+        description="原始需求" />
+        <output>{JSON.stringify({ status: files[0]?.status, observations: files[0]?.evidence?.entries[0]?.observations })}</output></>
     }
     await act(async () => { root = create(<Host />) })
+    assert.ok(!root.root.findAllByType(Button).some((button) => String(button.props.children).startsWith('开始识别')), '工具栏不再显示手动开始识别按钮')
     const documentInput = root.root.findAllByType('input').filter((input) => input.props.type === 'file')[1]
     const file = { name: 'requirements.docx', type: '', size: 4, lastModified: 1 } as File
     await act(async () => documentInput.props.onChange({ target: { files: [file], value: '' } }))
-    for (let index = 0; index < 2; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(services.requests.length, 0, '只上传不发起识别')
-    assert.match(JSON.stringify(root.root.findByType('output').props.children), /pending/)
-    await act(async () => startAllButton(root).props.onClick())
-    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
-    assert.match(JSON.stringify(root.root.findByType('output').props.children), /识别成功|recognized/)
-    assert.equal(services.requests.length, 1, '点击开始只触发识别，不自动合并')
-    assert.match(JSON.stringify(root.root.findByType('output').props.children), /原始需求/)
-    const explanation = '由模型整理为连贯需求并直接回填，可继续编辑；不在此做冲突或合理性评审。'
-    const merge = root.root.findAllByType(Button).find((button) => button.props.children === '材料合并')!
-    assert.equal(merge.props.style.borderRadius, 6)
-    const tooltip = merge.props.icon as ReactElement
-    assert.equal(tooltip.type, ActionTooltip, '提示只挂在按钮内部的说明图标上')
-    assert.equal(tooltip.props.title, explanation)
-    const info = tooltip.props.children as ReactElement
-    assert.equal(info.type, InfoCircleOutlined)
-    assert.equal(info.props['aria-hidden'], 'true')
-    assert.doesNotMatch(JSON.stringify(root.toJSON()), /不在此做冲突或合理性评审/, '长说明不直接占用表单空间')
-    assert.equal(merge.props.disabled, false)
-    await act(async () => { await merge.props.onClick() })
-    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(services.requests.length, 2)
-    const mergePayload = (services.requests[1].forwardedProps as {
-      requirementMaterialMerge: { materials: Array<{ facts?: string[] }> }
-    }).requirementMaterialMerge
-    assert.deepEqual(mergePayload.materials[0].facts, ['阶段解锁'], '合并请求应透传已核实的 fact 事实条目')
-    assert.equal(root.root.findAllByType(Modal).length, 0, '合并不再打开预览弹窗')
-    const output = String(root.root.findByType('output').props.children)
-    assert.match(output, /原始需求\\n学习流程与角色权限/)
-    assert.match(output, /"merged":true/)
-  } finally {
-    if (root) await act(async () => root!.unmount())
-    services.restore()
-  }
-})
-
-test('HTML 合并只透传 certainty=fact 的交互事实，过滤 inference 推断条目', async () => {
-  const htmlEntries = [{
-    materialId: 'b'.repeat(64),
-    name: 'schedule.html',
-    kind: 'html' as const,
-    observations: '甘特排期台与右侧详情面板',
-    visualNotes: '右侧详情栏初始隐藏',
-    issues: [],
-    sourceLocations: [
-      { text: '单击甘特图任务条选中需求并展开右侧详情抽屉', source: '行 1517', certainty: 'fact' },
-      { text: '双击任务条打开排期编辑弹窗', source: '行 1532', certainty: 'fact' },
-      { text: '单击甘特图任务条选中需求并展开右侧详情抽屉', source: '行 1520', certainty: 'fact' },
-      { text: '可能是评审原型推断', source: '行 11', certainty: 'inference' }
-    ]
-  }]
-  const services = installServices((props) => props.requirementFile
-    ? { requirementMaterial: { status: 'completed', entries: htmlEntries } }
-    : props.requirementMaterialMerge
-      ? { requirementMaterial: { status: 'completed', description: '单击甘特图任务条展开右侧详情抽屉' } }
-      : undefined)
-  let root: ReactTestRenderer | undefined
-  try {
-    /** 用受控组件验证 HTML 识别结果进入材料合并时的 facts 过滤逻辑。 */
-    function Host(): ReactElement {
-      const [images, setImages] = useState<RequirementImageDraft[]>([])
-      const [files, setFiles] = useState<RequirementFileDraft[]>([])
-      const [description, setDescription] = useState('')
-      return <RequirementMaterialInputs value={images} onChange={setImages} files={files} onFilesChange={setFiles}
-        description={description} onDescriptionChange={setDescription} />
-    }
-    await act(async () => { root = create(<Host />) })
-    const htmlInput = root.root.findAllByType('input').filter((input) => input.props.type === 'file')[2]
-    const file = { name: 'schedule.html', type: 'text/html', size: 12, lastModified: 1 } as File
-    await act(async () => htmlInput.props.onChange({ target: { files: [file], value: '' } }))
-    for (let index = 0; index < 2; index += 1) await act(async () => { await Promise.resolve() })
-    await act(async () => startAllButton(root!).props.onClick())
-    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
-    const merge = root.root.findAllByType(Button).find((button) => button.props.children === '材料合并')!
-    await act(async () => { await merge.props.onClick() })
-    for (let index = 0; index < 4; index += 1) await act(async () => { await Promise.resolve() })
-    const mergePayload = (services.requests[1].forwardedProps as {
-      requirementMaterialMerge: { materials: Array<{ facts?: string[] }> }
-    }).requirementMaterialMerge
-    assert.deepEqual(mergePayload.materials[0].facts, [
-      '单击甘特图任务条选中需求并展开右侧详情抽屉',
-      '双击任务条打开排期编辑弹窗'
-    ])
+    for (let index = 0; index < 6; index += 1) await act(async () => { await Promise.resolve() })
+    assert.match(JSON.stringify(root.root.findByType('output').props.children), /recognized/)
+    assert.match(JSON.stringify(root.root.findByType('output').props.children), /学习流程与角色权限/)
+    assert.equal(services.requests.length, 1, '上传后自动触发识别，无额外合并请求')
+    assert.ok(!root.root.findAllByType(Button).some((button) => button.props.children === '材料合并'), '不再渲染材料合并按钮')
+    assert.equal(root.root.findAllByType(Modal).length, 0)
   } finally {
     if (root) await act(async () => root!.unmount())
     services.restore()
@@ -1211,9 +1124,6 @@ test('同批多张截图只发起一次联合识别并携带用户背景', async
       name: `学习${lastModified}.png`, type: 'image/png', size: 4, lastModified
     }) as File)
     await act(async () => input.props.onChange({ target: { files, value: '' } }))
-    for (let index = 0; index < 2; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(services.requests.length, 0, '多张截图上传后仍等待用户开始')
-    await act(async () => startAllButton(root).props.onClick())
     for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
     assert.equal(services.requests.length, 1)
     const forwarded = services.requests[0].forwardedProps as {
@@ -1229,7 +1139,7 @@ test('同批多张截图只发起一次联合识别并携带用户背景', async
   }
 })
 
-test('混合材料手动开始，识别期间新增材料不会自动入队', async () => {
+test('混合材料上传后自动排队串行识别，识别期间新增材料自动接续队列', async () => {
   const releases: Array<() => void> = []
   const services = installServices((props) => {
     const single = props.requirementMaterial as { mediaType?: string } | undefined
@@ -1243,10 +1153,10 @@ test('混合材料手动开始，识别期间新增材料不会自动入队', as
   })
   const originalCreate = URL.createObjectURL
   const originalRevoke = URL.revokeObjectURL
-  Object.assign(URL, { createObjectURL: () => 'blob:manual-queue', revokeObjectURL: () => {} })
+  Object.assign(URL, { createObjectURL: () => 'blob:auto-queue', revokeObjectURL: () => {} })
   let root: ReactTestRenderer | undefined
   try {
-    /** 混合材料共用真实受控列表，验证新增项不会被在途回执覆盖。 */
+    /** 混合材料共用真实受控列表，验证新增项自动排队且不会被在途回执覆盖。 */
     function Host(): ReactElement {
       const [images, setImages] = useState<RequirementImageDraft[]>([])
       const [files, setFiles] = useState<RequirementFileDraft[]>([])
@@ -1260,30 +1170,20 @@ test('混合材料手动开始，识别期间新增材料不会自动入队', as
       await act(async () => pickers()[index].props.onChange({ target: { files: [file], value: '' } }))
     }
     await select(0, { name: '学习.png', type: 'image/png', size: 4, lastModified: 1 } as File)
+    for (let index = 0; index < 5; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(services.requests.length, 1, '首份材料上传后立即自动开始识别')
+
     await select(1, { name: '需求.md', type: '', size: 4, lastModified: 2 } as File)
     await select(2, { name: '原型.html', type: '', size: 4, lastModified: 3 } as File)
-    assert.equal(services.requests.length, 0)
-    assert.match(String(startAllButton(root).props.children), /3/)
-    await act(async () => startAllButton(root).props.onClick())
-    for (let index = 0; index < 5; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(services.requests.length, 1)
-
     await select(1, { name: '补充.md', type: '', size: 4, lastModified: 4 } as File)
-    assert.equal(services.requests.length, 1, '识别中新增材料不自动请求')
+    assert.equal(services.requests.length, 1, '识别中新增材料自动排队，不并发请求')
     assert.ok(pickers().every((input) => !input.props.disabled), '识别中仍可继续添加材料')
-    for (let completed = 0; completed < 3; completed += 1) {
+    for (let completed = 0; completed < 4; completed += 1) {
       assert.ok(releases.length, '当前队列应有可释放的模拟请求')
       await act(async () => releases.shift()!())
       for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
     }
-    assert.equal(services.requests.length, 3, '只完成用户最初显式开始的三项')
-    assert.match(String(root.root.findByType('output').props.children), /补充.md","status":"pending/)
-
-    await act(async () => startAllButton(root).props.onClick())
-    for (let index = 0; index < 5; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(services.requests.length, 4)
-    await act(async () => releases.shift()!())
-    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(services.requests.length, 4, '所有上传与识别中追加的材料依次自动完成')
     assert.match(String(root.root.findByType('output').props.children), /补充.md","status":"recognized/)
   } finally {
     while (releases.length) releases.shift()!()
@@ -1326,49 +1226,36 @@ test('两张截图联合识别中加入HTML和PRD只排队，两个识别中标�
     async function flushQueue(): Promise<void> {
       for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
     }
-    /** 通过实际上传入口添加材料，不自动开始识别。 */
-    async function select(index: number, name: string, type = ''): Promise<void> {
+    /** 通过实际上传入口批量或单份添加材料，自动开始或加入队列。 */
+    async function select(index: number, picked: File[]): Promise<void> {
       const input = root!.root.findAllByType('input').filter((item) => item.props.type === 'file')[index]
-      await act(async () => input.props.onChange({ target: { files: [{ name, type, size: 4, lastModified: index } as File], value: '' } }))
+      await act(async () => input.props.onChange({ target: { files: picked, value: '' } }))
     }
     await act(async () => { root = create(<Host />) })
-    await select(0, '学习.png', 'image/png')
-    await select(0, '详情.png', 'image/png')
-    assert.match(JSON.stringify(root.toJSON()), /识别规则：/)
-    await act(async () => startAllButton(root).props.onClick())
+    await select(0, [
+      { name: '学习.png', type: 'image/png', size: 4, lastModified: 1 } as File,
+      { name: '详情.png', type: 'image/png', size: 4, lastModified: 2 } as File
+    ])
     await flushQueue()
+    assert.match(JSON.stringify(root.toJSON()), /识别规则：/)
     assert.equal(services.requests.length, 1)
     assert.equal((services.requests[0].forwardedProps as { requirementImages: { images: unknown[] } }).requirementImages.images.length, 2)
     assert.ok(root.root.findAllByType(MaterialImageRow).every((row) => row.props.image.status === 'recognizing'))
-    await select(2, '原型.html')
-    await select(1, '需求.md')
-    assert.equal(services.requests.length, 1, '识别中只上传不自动入队或发新请求')
-    assert.equal(fileRow('原型.html').props.queued, false)
-    assert.equal(fileRow('需求.md').props.queued, false)
-    assert.equal(startAllButton(root).props.children, '开始识别（2）')
-    assert.match(startAllButton(root).props.title, /加入队列/)
-    const htmlStart = fileRow('原型.html').findAllByType(Button).find((item) => item.props.children === '开始识别')!
-    await act(async () => { htmlStart.props.onClick(); htmlStart.props.onClick() })
+    await select(2, [{ name: '原型.html', type: '', size: 4, lastModified: 3 } as File])
+    await select(1, [{ name: '需求.md', type: '', size: 4, lastModified: 4 } as File])
     await flushQueue()
+    assert.equal(services.requests.length, 1, '识别中新增文件自动排队，不与两张截图并发')
     const html = fileRow('原型.html')
     assert.equal(html.props.queued, true)
     assert.equal(html.props.draft.status, 'pending', '排队仅是临时显示，不新增存储状态')
     assert.ok(html.findAllByType('span').some((item) => item.props.className?.includes('requirement-material-status--queued') &&
       item.children.join('') === '等待识别'))
-    assert.ok(html.findAllByType(Button).some((item) => item.props.children === '已加入队列' && item.props.disabled))
-    assert.match(JSON.stringify(root.toJSON()), /当前识别结束后会自动开始，无需重复点击/)
+    assert.match(JSON.stringify(root.toJSON()), /已加入识别队列，当前识别结束后会自动开始/)
     assert.equal(html.findAll((item) => item.props.className?.includes('progress-character')).length, 0, '排队提示不使用识别动画')
-    assert.equal(startAllButton(root).props.children, '开始识别（1）')
-    await act(async () => { startAllButton(root!).props.onClick(); startAllButton(root!).props.onClick() })
-    await flushQueue()
     assert.equal(fileRow('需求.md').props.queued, true)
-    assert.equal(fileRow('原型.html').props.draft.status, 'pending')
     assert.equal(fileRow('需求.md').props.draft.status, 'pending', 'PRD不与正在识别的两张截图并发')
     assert.ok(root.root.findAllByType(MaterialImageRow).every((row) => row.props.image.status === 'recognizing'))
-    assert.equal(startAllButton(root).props.children, '开始识别（0）')
-    assert.equal(startAllButton(root).props.disabled, true)
-    assert.match(startAllButton(root).props.title, /无需重复点击/)
-    assert.match(JSON.stringify(root.toJSON()), /另有 2 份材料等待/)
+    assert.match(JSON.stringify(root.toJSON()), /另有 2 份等待/)
     assert.equal(services.requests.length, 1, '排队阶段不并发发送HTML或PRD请求')
     for (let completed = 0; completed < 3; completed += 1) {
       assert.ok(releases.length)
@@ -1429,12 +1316,10 @@ test('PRD或HTML识别中加入两张截图和另一份文件，只在当前请�
       const currentName = current === 'document' ? '需求.md' : '原型.html'
       const nextName = current === 'document' ? '补充.html' : '补充.md'
       await select(current === 'document' ? 1 : 2, [{ name: currentName, size: 4, type: '', lastModified: 1 } as File])
-      await act(async () => startAllButton(root).props.onClick())
       await flush()
       assert.equal(services.requests.length, 1)
       await select(0, [1, 2].map((index) => ({ name: `截图${index}.png`, type: 'image/png', size: 4, lastModified: index } as File)))
       await select(current === 'document' ? 2 : 1, [{ name: nextName, size: 4, type: '', lastModified: 2 } as File])
-      await act(async () => startAllButton(root).props.onClick())
       await flush()
       assert.equal(services.requests.length, 1, '新增截图和文件不能抢占正在识别的PRD或HTML')
       assert.ok(root.root.findAllByType(MaterialImageRow).every((row) => row.props.queued && row.props.image.status === 'pending'))
@@ -1468,7 +1353,8 @@ test('PRD或HTML识别中加入两张截图和另一份文件，只在当前请�
 test('识别规则默认最多一行，末尾展开收起仅改变说明并保留双向排队规则', async () => {
   const restoreDom = installRendererDom()
   const draft: RequirementFileDraft = {
-    id: 'rule-file', file: { name: '需求.md' } as File, kind: 'document', status: 'pending'
+    id: 'rule-file', file: { name: '需求.md' } as File, kind: 'document', status: 'recognized',
+    evidence: { entries }
   }
   let root: ReactTestRenderer | undefined
   try {
@@ -1478,9 +1364,9 @@ test('识别规则默认最多一行，末尾展开收起仅改变说明并保�
     assert.equal(paragraph.props.ellipsis.expandable, true)
     assert.equal(paragraph.props.ellipsis.symbol, '展开', '展开入口由排版组件放在省略文本末尾')
     const text = paragraph.props.children[0] as string
-    for (const rule of ['同一时间只处理一个识别任务', '并非多个请求并发', '图片识别时添加 PRD／HTML',
-      'PRD／HTML 识别时添加图片', '每轮调度优先联合识别已入队截图', '并非按点击顺序', '上传不会自动入队',
-      '上传上限：UI 截图最多 4 张，PRD 文档与 HTML 原型合计最多 64 份（含 ZIP 展开条目）。']) {
+    for (const rule of ['上传后自动识别或排队', '一次多选截图会联合识别', '每轮优先处理排队截图',
+      '按列表顺序识别 PRD／HTML', '自动加入分析上下文', '失败或已停止项不会带入',
+      '上传上限：UI 截图最多 4 张，PRD 与 HTML 合计最多 64 份（含 ZIP 展开条目）。']) {
       assert.ok(text.includes(rule), `规则应说明：${rule}`)
     }
     assert.equal(root.root.findAllByType(Button).some((button) => button.props.children === '收起'), false)
@@ -1495,8 +1381,7 @@ test('识别规则默认最多一行，末尾展开收起仅改变说明并保�
     assert.equal(collapse.props['aria-expanded'], 'true')
     await act(async () => collapse.props.onClick())
     assert.equal(root.root.findByType(Typography.Paragraph).props.ellipsis.rows, 1)
-    assert.equal(startAllButton(root).props.children, '开始识别（1）', '展开收起不启动材料识别或修改队列')
-    assert.equal(draft.status, 'pending')
+    assert.equal(draft.status, 'recognized')
   } finally {
     if (root) await act(async () => root!.unmount())
     restoreDom()
@@ -1688,8 +1573,6 @@ test('新材料识别成功只展开当前材料，不改变其他材料的手�
     }) as File)
     await act(async () => picker.props.onChange({ target: { files, value: '' } }))
     await settle()
-    await act(async () => startAllButton(root!).props.onClick())
-    await settle()
     assert.equal(releases.length, 1)
     await act(async () => releases.shift()!())
     await settle()
@@ -1828,9 +1711,6 @@ test('停止当前材料后仍继续已开始的识别队列', async () => {
       name, type: 'text/markdown', size: 4, lastModified: index + 1
     }) as File)
     await act(async () => input.props.onChange({ target: { files, value: '' } }))
-    for (let index = 0; index < 2; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(services.requests.length, 0)
-    await act(async () => startAllButton(root).props.onClick())
     for (let index = 0; index < 5; index += 1) await act(async () => { await Promise.resolve() })
     assert.equal(services.requests.length, 1)
     const stop = root.root.findAllByType(Button).find((button) => button.props.children === '停止识别')!
@@ -1841,6 +1721,13 @@ test('停止当前材料后仍继续已开始的识别队列', async () => {
     const second = services.requests[1].forwardedProps as { requirementFile: { name: string } }
     assert.equal(second.requirementFile.name, 'second.md')
     assert.equal(String(root.root.findByType('output').props.children), '["failed","recognized"]')
+    // 已停止/失败项不会自动重试，但点击「重试识别」后重新进入自动队列并完成识别。
+    const retry = root.root.findAllByType(Button).find((button) => button.props.children === '重试识别')!
+    await act(async () => retry.props.onClick())
+    await act(async () => { releaseFirst?.(); await Promise.resolve() })
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    assert.equal(services.requests.length, 3)
+    assert.equal(String(root.root.findByType('output').props.children), '["recognized","recognized"]')
   } finally {
     releaseFirst?.()
     if (root) await act(async () => root!.unmount())
@@ -1951,7 +1838,7 @@ test('文件识别 AG-UI 流把 STATE_SNAPSHOT 中的 liveOutput 透传给进度
 })
 
 test('PRD 文档与 HTML 原型合计上限 64 份，选文件截断提示、禁用入口并拦截超限 ZIP 展开', async () => {
-  const restoreDom = installRendererDom()
+  const services = installServices(() => new Promise(() => {}))
   let root: ReactTestRenderer | undefined
   let latestFiles: RequirementFileDraft[] = []
   /** 受控承载材料列表，验证选文件、移除和 ZIP 展开超限的真实交互状态。 */
@@ -2016,7 +1903,6 @@ test('PRD 文档与 HTML 原型合计上限 64 份，选文件截断提示、禁
     await act(async () => { root = create(<Host initial={expandedDrafts} />) })
     assert.equal(buttonByLabel('PRD 文档').props.disabled, true)
     assert.equal(buttonByLabel('HTML 原型').props.disabled, true)
-    assert.equal(buttonByLabel('材料合并').props.disabled, true)
     assert.match(root.root.findByProps({ role: 'alert' }).children.join(''), /已达 65 份，超过最多 64 份的上限/)
     await assert.rejects(
       () => prepareRequirementFileUploads(expandedDrafts),
@@ -2024,19 +1910,15 @@ test('PRD 文档与 HTML 原型合计上限 64 份，选文件截断提示、禁
     )
   } finally {
     if (root) await act(async () => root!.unmount())
-    restoreDom()
+    services.restore()
   }
 })
 
-test('截图识别卡片展示 recognition 结构化明细，并在材料合并时透传 facts', async () => {
+test('截图识别卡片展示润色摘要与 recognition 结构化明细，且不显示材料合并按钮', async () => {
   const originalCreate = URL.createObjectURL
   const originalRevoke = URL.revokeObjectURL
   Object.assign(URL, { createObjectURL: () => 'blob:rich-screenshot', revokeObjectURL: () => {} })
-  const mergedRequests: Array<Record<string, unknown>> = []
-  const services = installServices((props) => {
-    mergedRequests.push(props)
-    return { requirementMaterial: { status: 'completed', description: '整理后的完整需求描述' } }
-  })
+  const restoreDom = installRendererDom()
   const image: RequirementImageDraft = {
     id: 'img-rich',
     file: new File(['image'], '完整主图.jpg', { type: 'image/jpeg' }),
@@ -2084,24 +1966,160 @@ test('截图识别卡片展示 recognition 结构化明细，并在材料合并�
     assert.match(text, /排期段（研发人员、工期）/)
     assert.match(text, /业务流程：/)
     assert.match(text, /排期回写流程：筛选冲突需求 → 点击确认并回写/)
-
-    const mergeButton = root.root.findAllByType(Button).find((button) => button.props.children === '材料合并')!
-    await act(async () => mergeButton.props.onClick())
-    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
-    assert.equal(mergedRequests.length, 1)
-    const mergePayload = mergedRequests[0].requirementMaterialMerge as {
-      materials: Array<{ kind: string; facts?: string[] }>
-    }
-    assert.equal(mergePayload.materials[0].kind, 'image')
-    const facts = mergePayload.materials[0].facts ?? []
-    assert.ok(facts.includes('可见信息：需求总数 43 项'))
-    assert.ok(facts.includes('可见控件/操作：自动顺排'))
-    assert.ok(facts.includes('业务对象：排期段（研发人员、工期）'))
-    assert.ok(facts.includes('业务流程：排期回写流程：筛选冲突需求 → 点击确认并回写'))
-    assert.ok(facts.includes('可见行为/验收：支持按条线、部门、实施组筛选排期'))
+    assert.ok(!root.root.findAllByType(Button).some((button) => button.props.children === '材料合并'))
   } finally {
     if (root) await act(async () => root!.unmount())
     Object.assign(URL, { createObjectURL: originalCreate, revokeObjectURL: originalRevoke })
+    restoreDom()
+  }
+})
+
+test('组件重挂（如热更新）中止在途识别后自动复位并续跑，孤立识别中项也可点击停止恢复', async () => {
+  const originalCreate = URL.createObjectURL
+  const originalRevoke = URL.revokeObjectURL
+  Object.assign(URL, { createObjectURL: () => 'blob:hmr-recovery', revokeObjectURL: () => {} })
+  const releases: Array<() => void> = []
+  const services = installServices(() => new Promise((resolve) => {
+    releases.push(() => resolve({
+      requirementMaterial: {
+        status: 'completed',
+        evidence: { pageName: '排期总表', observations: '完整识别结果', visualNotes: '宽屏甘特图' }
+      }
+    }))
+  }))
+  let sharedImages: RequirementImageDraft[] = []
+  let setExternalImages!: (next: RequirementImageDraft[]) => void
+  let root: ReactTestRenderer | undefined
+  /** 模拟外层 Form 持有草稿状态、内层 MaterialInputs 因热更新卸载重挂。 */
+  function Host({ mountKey }: { mountKey: number }): ReactElement {
+    const [images, setImages] = useState<RequirementImageDraft[]>(sharedImages)
+    setExternalImages = (next) => { sharedImages = next; setImages(next) }
+    sharedImages = images
+    return <RequirementMaterialInputs key={mountKey} value={images} onChange={setExternalImages} />
+  }
+  const flush = async (): Promise<void> => {
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+  }
+  try {
+    await act(async () => { root = create(<Host mountKey={1} />) })
+    const imagePicker = root!.root.findAllByType('input').find((item) => item.props.type === 'file')!
+    await act(async () => imagePicker.props.onChange({
+      target: { files: [{ name: '完整主图.jpg', type: 'image/jpeg', size: 16, lastModified: 1 } as File], value: '' }
+    }))
+    await flush()
+    assert.equal(services.requests.length, 1)
+    assert.equal(sharedImages[0].status, 'recognizing')
+
+    // 模拟内层组件因 HMR 卸载重挂：原请求被中止且状态复位，新挂载实例自动续跑完成识别。
+    await act(async () => { root!.update(<Host mountKey={2} />) })
+    await flush()
+    assert.equal(services.requests.length, 2, '重挂后应自动续跑，不留下永久识别中僵尸态')
+    await act(async () => releases.pop()!())
+    await flush()
+    assert.equal(sharedImages[0].status, 'recognized')
+
+    // 若外部状态已有孤立的 recognizing 项（active.current 无记录），点击「停止识别」仍可正常停止并允许重试。
+    const orphan: RequirementImageDraft = {
+      id: 'orphan-img', file: new File(['img'], '孤立图.jpg', { type: 'image/jpeg' }), status: 'recognizing'
+    }
+    await act(async () => { setExternalImages([orphan]) })
+    await act(async () => { root!.update(<Host mountKey={3} />) })
+    const stopBtn = root!.root.findAllByType(Button).find((button) => button.props.children === '停止识别')!
+    await act(async () => stopBtn.props.onClick())
+    assert.equal(sharedImages[0].status, 'failed')
+    assert.match(String(sharedImages[0].error), /已停止识别/)
+  } finally {
+    while (releases.length) releases.shift()!()
+    if (root) await act(async () => root!.unmount())
+    Object.assign(URL, { createObjectURL: originalCreate, revokeObjectURL: originalRevoke })
+    services.restore()
+  }
+})
+
+test('左侧需求材料树按文档、HTML、截图类型展示与新建应用一致的图标与语义类名', async () => {
+  const materials = [
+    { materialId: '1'.repeat(64), name: '排期说明.docx', kind: 'document' as const, relativePath: 'inputs/materials/a.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 10 },
+    { materialId: '2'.repeat(64), name: '排期原型.html', kind: 'html' as const, relativePath: 'inputs/materials/b.html', mediaType: 'text/html', size: 20 },
+    { materialId: '3'.repeat(64), name: '完整主图.jpg', kind: 'image' as const, relativePath: 'inputs/screenshots/c.jpg', mediaType: 'image/jpeg', size: 30 }
+  ]
+  const services = installServices(() => ({
+    requirementMaterialBrowser: { status: 'completed', materials, empty: false }
+  }))
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(
+        <DesignArtifactWorkspace
+          applicationId="app"
+          workspaceRoot="/local/application"
+          selection={{ type: 'document', key: 'requirement-spec' }}
+          onSelect={() => {}}
+          pages={[]}
+          requirementsConfirmed={false}
+          conversationOpen={false}
+          onOpenConversation={() => {}}
+          document={<div>需求正文</div>}
+        />
+      )
+    })
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    for (const [name, modifier] of [
+      ['排期说明.docx', 'design-artifact-material-icon--document'],
+      ['排期原型.html', 'design-artifact-material-icon--html'],
+      ['完整主图.jpg', 'design-artifact-material-icon--image']
+    ]) {
+      const btn = root!.root.findAllByType('button').find((node) => node.props.title === name)!
+      assert.ok(btn, `应渲染材料项：${name}`)
+      assert.ok(
+        btn.findAllByType('span').some((span) => String(span.props.className).includes(modifier)),
+        `${name} 应渲染对应类型图标类 ${modifier}`
+      )
+    }
+    assert.ok(
+      !root!.root.findByType('nav').findAllByType('button').some((node) => node.props.title === '设计清单'),
+      '左侧 UI 设计稿目录不再显示无用的「设计清单」菜单项'
+    )
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    services.restore()
+  }
+})
+
+test('左侧去掉设计清单菜单项后，进度条仍支持切回 UI 设计稿总览清单视图', async () => {
+  const selections: DesignArtifactSelection[] = []
+  const services = installServices(() => ({
+    requirementMaterialBrowser: { status: 'completed', materials: [], empty: true }
+  }))
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  let root: ReactTestRenderer | undefined
+  try {
+    await act(async () => {
+      root = create(
+        <DesignArtifactWorkspace
+          applicationId="app"
+          workspaceRoot="/local/application"
+          selection={{ type: 'ui-design', pageId: 'schedule_page' }}
+          onSelect={(next) => { selections.push(next) }}
+          pages={[{ pageId: 'schedule_page', name: '排期总表', status: 'pending' }]}
+          requirementsConfirmed
+          conversationOpen={false}
+          onOpenConversation={() => {}}
+          document={<div>需求正文</div>}
+        />
+      )
+    })
+    for (let index = 0; index < 8; index += 1) await act(async () => { await Promise.resolve() })
+    const navButtons = root!.root.findByType('nav').findAllByType('button')
+    assert.ok(!navButtons.some((node) => node.props.title === '设计清单'))
+    assert.ok(navButtons.some((node) => node.props.title === '排期总表'))
+
+    const progressSteps = root!.root.findByType('ol').findAllByType('li')
+    assert.equal(progressSteps[1].props.role, 'button')
+    await act(async () => progressSteps[1].props.onClick())
+    assert.deepEqual(selections, [{ type: 'ui-design' }], '点击顶部进度条「UI 设计稿」可切回页面设计清单视图')
+  } finally {
+    if (root) await act(async () => root!.unmount())
     services.restore()
   }
 })

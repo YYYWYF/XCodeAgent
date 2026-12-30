@@ -29,6 +29,27 @@
   --outline-level: 0;
   padding-right: 4px;
 }
+// 左侧需求材料图标与新建应用弹窗三类材料语义色对齐，同时适配明暗两套主题。
+.@{class-prefix}-design-artifact-navigation.@{class-prefix}-application-outline {
+  .@{class-prefix}-design-artifact-item.@{class-prefix}-document-row {
+    > .anticon.@{class-prefix}-design-artifact-material-icon--document {
+      color: var(--modal-info, #2f6edb);
+    }
+    > .anticon.@{class-prefix}-design-artifact-material-icon--html {
+      color: var(--modal-warning, var(--wb-warning));
+    }
+    > .anticon.@{class-prefix}-design-artifact-material-icon--image {
+      color: var(--modal-success, var(--wb-development-completed));
+    }
+  }
+}
+.@{class-prefix}-workbench-shell[data-theme='dark'] .@{class-prefix}-design-artifact-navigation.@{class-prefix}-application-outline {
+  .@{class-prefix}-design-artifact-item.@{class-prefix}-document-row {
+    > .anticon.@{class-prefix}-design-artifact-material-icon--document {
+      color: var(--modal-info, #7aa7ff);
+    }
+  }
+}
 // 对齐开发阶段 ApplicationOutline 的状态圆圈样式，兼容明暗主题。
 .@{class-prefix}-design-artifact-item-status {
   display: inline-flex;
@@ -301,6 +322,13 @@
   li > strong { grid-column: 2; grid-row: 1; min-width: 0; color: var(--wb-text-secondary); font-size: 13px; font-weight: 400; line-height: 20px; overflow-wrap: anywhere; }
   li.@{class-prefix}-is-done > strong { color: var(--wb-text); }
   li.@{class-prefix}-is-active > strong { color: var(--wb-accent); font-weight: 600; }
+  li.@{class-prefix}-is-clickable {
+    cursor: pointer;
+    border-radius: 8px;
+
+    &:hover > strong { color: var(--wb-accent); }
+    &:focus-visible { outline: 2px solid var(--wb-accent-border); outline-offset: 2px; }
+  }
 }
 .@{class-prefix}-design-progress-marker {
   grid-column: 1;

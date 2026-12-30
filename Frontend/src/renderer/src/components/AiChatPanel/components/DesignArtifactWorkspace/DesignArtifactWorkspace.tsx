@@ -4,6 +4,7 @@ import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   FileTextOutlined,
+  Html5Outlined,
   PictureOutlined,
   ReloadOutlined,
   SearchOutlined
@@ -81,6 +82,17 @@ function renderOutlineStatus(status: DesignOutlineStatus): ReactElement {
   )
 }
 
+/** 按材料类型渲染与新建应用一致的图标及语义色类名（PRD 文档、HTML 原型、UI 截图）。 */
+function renderMaterialIcon(kind?: RequirementMaterialMetadata['kind']): ReactElement {
+  if (kind === 'html') {
+    return <Html5Outlined aria-hidden="true" className={cx('design-artifact-material-icon', 'design-artifact-material-icon--html')} />
+  }
+  if (kind === 'image') {
+    return <PictureOutlined aria-hidden="true" className={cx('design-artifact-material-icon', 'design-artifact-material-icon--image')} />
+  }
+  return <FileTextOutlined aria-hidden="true" className={cx('design-artifact-material-icon', 'design-artifact-material-icon--document')} />
+}
+
 /** 按名称或稳定标识筛选设计目录，空查询保留全部产物。 */
 function matchesOutlineQuery(query: string, values: Array<string | undefined>): boolean {
   return !query || values.some((value) => value?.toLocaleLowerCase().includes(query))
@@ -122,7 +134,6 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
   const filteredMaterials = visibleMaterials.filter((material) => matchesOutlineQuery(outlineKeyword, [material.name]))
   const filteredPages = pages.filter((page) => matchesOutlineQuery(outlineKeyword, [page.name, page.pageId]))
   const showDocument = matchesOutlineQuery(outlineKeyword, ['需求文档'])
-  const showDesignList = matchesOutlineQuery(outlineKeyword, ['设计清单', 'UI 设计稿'])
   const phase = planningWorkflowPhase(workflow)
   // 后续阶段的活动与输出只属于原计划会话，回切设计后不再展示或延续其转圈状态。
   const designActivityVisible = workbenchPhaseForNode(phase, undefined) === 'product'
@@ -200,7 +211,12 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
     </section>
   )
   /** 选择仅切换中央内容，不调用生成、确认、改绑或阶段交接。 */
-  const item = (target: DesignArtifactSelection, label: string, status?: DesignOutlineStatus): ReactElement => {
+  const item = (
+    target: DesignArtifactSelection,
+    label: string,
+    status?: DesignOutlineStatus,
+    materialKind?: RequirementMaterialMetadata['kind']
+  ): ReactElement => {
     const selected = designArtifactKey(selection) === designArtifactKey(target)
     const uiDesign = target.type === 'ui-design'
     return (
@@ -217,7 +233,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
             </span>
           </span>
         </> : <>
-          <FileTextOutlined aria-hidden="true" />
+          {target.type === 'material' ? renderMaterialIcon(materialKind) : <FileTextOutlined aria-hidden="true" />}
           <span>{label}</span>
           {status ? renderOutlineStatus(status) : null}
         </>}
@@ -262,7 +278,7 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
               <div className={cx('outline-empty')}>{error}</div>
               <Button size="small" icon={<ReloadOutlined />} onClick={() => setRevision((value) => value + 1)}>重新读取</Button>
             </div> : <>
-              {filteredMaterials.map((material) => item({ type: 'material', materialId: material.materialId }, material.name))}
+              {filteredMaterials.map((material) => item({ type: 'material', materialId: material.materialId }, material.name, undefined, material.kind))}
               {visibleMaterials.length === 0 ? <div className={cx('outline-empty')}>暂无需求材料</div>
                 : filteredMaterials.length === 0 ? <div className={cx('outline-empty')}>没有匹配的材料</div> : null}
             </>}
@@ -277,11 +293,10 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
               )
             : <div className={cx('outline-empty')}>没有匹配的文档</div>)}
           {group('designs', 'UI 设计稿', <>
-            {showDesignList ? item({ type: 'ui-design' }, '设计清单') : null}
             {filteredPages.map((page) => page.pageId
               ? item({ type: 'ui-design', pageId: page.pageId }, page.name || page.pageId, pageStatus(page)) : null)}
-            {!showDesignList && filteredPages.length === 0
-              ? <div className={cx('outline-empty')}>没有匹配的设计稿</div> : null}
+            {pages.length === 0 ? <div className={cx('outline-empty')}>暂无 UI 设计稿</div>
+              : filteredPages.length === 0 ? <div className={cx('outline-empty')}>没有匹配的设计稿</div> : null}
           </>)}
         </nav>
         <main className={cx('design-artifact-main')} aria-label="当前设计产物">
@@ -304,8 +319,18 @@ export default function DesignArtifactWorkspace({ applicationId, workspaceRoot, 
           </header>
           <div className={cx('design-artifact-scroll')}>
             {selection.type !== 'material' ? <div className={cx('design-artifact-progress')}>
-              <DesignProgressStrip requirementsConfirmed={requirementsConfirmed} designsConfirmed={designsConfirmed}
-                planningEntered={readOnly} pages={pages} workflow={workflow} />
+              <DesignProgressStrip
+                requirementsConfirmed={requirementsConfirmed}
+                designsConfirmed={designsConfirmed}
+                planningEntered={readOnly}
+                pages={pages}
+                workflow={workflow}
+                onStepSelect={(step) => onSelect(
+                  step === 'ui-design'
+                    ? { type: 'ui-design' }
+                    : { type: 'document', key: 'requirement-spec' }
+                )}
+              />
             </div> : null}
             {notice}
             {selection.type === 'material' ? <RequirementMaterialPanel applicationId={applicationId}

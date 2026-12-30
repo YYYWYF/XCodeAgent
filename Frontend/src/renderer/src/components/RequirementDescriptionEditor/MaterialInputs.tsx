@@ -1,7 +1,7 @@
 import { FileTextOutlined, Html5Outlined, InfoCircleOutlined, PictureOutlined } from '@ant-design/icons'
 import { randomUUID } from '@ag-ui/client'
-import { Alert, Button, Typography } from 'antd'
-import { useEffect, useRef, useState } from 'react'
+import { Typography } from 'antd'
+import { useRef, useState } from 'react'
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
 import {
   MAX_REQUIREMENT_IMAGES,
@@ -15,18 +15,13 @@ import {
   REQUIREMENT_DOCUMENT_ACCEPT,
   REQUIREMENT_HTML_ACCEPT,
   countRequirementFileUnits,
-  mergeRequirementMaterials,
   requirementFileMediaType
 } from '../../service/requirementMaterialFiles'
 import { useMaterialDraftRecognition } from '../../service/useMaterialDraftRecognition'
-import type { MaterialLiveOutput } from '../../service/requirementMaterialLiveOutput'
 import type { RequirementFileDraft, RequirementImageDraft } from '../../typings'
 import { cx } from '../../utils'
 import { MaterialFileRow, MaterialImageRow } from './MaterialEvidence'
-import MaterialLiveOutputDrawer from './MaterialLiveOutputDrawer'
 import MaterialUploadButton from './MaterialUploadButton'
-import ActionTooltip from './ActionTooltip'
-import { extractScreenshotMergeFacts } from './screenshotEvidenceDetails'
 import './MaterialInputs.less'
 
 type Props = {
@@ -37,8 +32,6 @@ type Props = {
   onFilesChange?: (value: RequirementFileDraft[]) => void
   description?: string
   recognitionContext?: string
-  onDescriptionChange?: (value: string) => void
-  onMergedChange?: (merged: boolean) => void
   disabled?: boolean
   children?: (uploadActions: ReactNode, materialContent: ReactNode) => ReactNode
 }
@@ -46,12 +39,11 @@ type Props = {
 /** 默认单行省略说明当前任务与排队规则，按需展开完整文案，不改变材料或识别任务。 */
 function MaterialRecognitionRules({ recognizing, queuedCount }: { recognizing: boolean; queuedCount: number }): ReactElement {
   const [expanded, setExpanded] = useState(false)
-  const current = recognizing ? `当前正在识别${queuedCount ? `，另有 ${queuedCount} 份材料等待` : ''}。` : ''
-  const rules = `${current}识别规则：同一时间只处理一个识别任务；同批多张截图联合识别，会同时显示“识别中”，并非多个请求并发。` +
-    '图片识别时添加 PRD／HTML，或 PRD／HTML 识别时添加图片，点击“开始识别”后都先排队，当前任务结束后自动继续。' +
-    '每轮调度优先联合识别已入队截图，再按材料列表顺序逐份处理 PRD／HTML，并非按点击顺序。' +
-    '上传不会自动入队，新增材料需要手动开始；已入队项无需重复点击。停止当前任务后仍会继续后续队列；停止或移除联合识别中的任一截图会中断整批。' +
-    `上传上限：UI 截图最多 ${MAX_REQUIREMENT_IMAGES} 张，PRD 文档与 HTML 原型合计最多 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`
+  const current = recognizing ? `当前正在识别${queuedCount ? `，另有 ${queuedCount} 份等待` : ''}。` : ''
+  const rules = `${current}识别规则：上传后自动识别或排队（单任务串行，一次多选截图会联合识别）；` +
+    '每轮优先处理排队截图，再按列表顺序识别 PRD／HTML。' +
+    '识别结果在进入设计阶段时自动加入分析上下文，失败或已停止项不会带入，可手动重试。' +
+    `上传上限：UI 截图最多 ${MAX_REQUIREMENT_IMAGES} 张，PRD 与 HTML 合计最多 ${MAX_REQUIREMENT_FILES} 份（含 ZIP 展开条目）。`
 
   return <div className={cx('requirement-material-rules')}>
     <InfoCircleOutlined aria-hidden="true" />
@@ -65,34 +57,23 @@ function MaterialRecognitionRules({ recognizing, queuedCount }: { recognizing: b
   </div>
 }
 
-/** 新建表单的三类材料入口、手动识别队列和直接回填的需求合并。 */
+/** 新建表单的三类材料入口与自动识别队列；已识别结果随创建直接带入设计阶段上下文。 */
 export default function RequirementMaterialInputs({
   id, value = [], onChange, files = [], onFilesChange, description = '', recognitionContext = '',
-  onDescriptionChange, onMergedChange, disabled, children
+  disabled, children
 }: Props): ReactElement {
   const imagePicker = useRef<HTMLInputElement>(null)
   const documentPicker = useRef<HTMLInputElement>(null)
   const htmlPicker = useRef<HTMLInputElement>(null)
-  const mergeAbort = useRef<AbortController>()
-  const lastMerge = useRef<{ base: string; applied: string }>()
   const [selectionError, setSelectionError] = useState('')
-  const [merging, setMerging] = useState(false)
-  const [mergeProgress, setMergeProgress] = useState('')
-  const [mergeLiveOutput, setMergeLiveOutput] = useState<MaterialLiveOutput>()
-  const [mergeError, setMergeError] = useState('')
 
-  /** 任一材料或状态变化都作废旧合并回执，创建前必须重新显式核对。 */
-  const invalidateMerge = (): void => { onMergedChange?.(false) }
   const recognition = useMaterialDraftRecognition({
-    images: value, files, context: recognitionContext || description, disabled: disabled || merging,
-    onImagesChange: (next) => onChange?.(next), onFilesChange: (next) => onFilesChange?.(next),
-    onMaterialsChanged: invalidateMerge
+    images: value, files, context: recognitionContext || description, disabled,
+    onImagesChange: (next) => onChange?.(next), onFilesChange: (next) => onFilesChange?.(next)
   })
-  const busy = disabled || merging
+  const busy = Boolean(disabled)
 
-  useEffect(() => () => mergeAbort.current?.abort(), [])
-
-  /** 追加截图并等待用户显式开始，重复文件不重复上传。 */
+  /** 追加截图后自动进入识别队列，重复文件不重复上传。 */
   const selectImages = (event: ChangeEvent<HTMLInputElement>): void => {
     const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
@@ -110,10 +91,9 @@ export default function RequirementMaterialInputs({
     }
     setSelectionError([...notices].join(' '))
     onChange?.(next)
-    invalidateMerge()
   }
 
-  /** 按所选入口追加分文档或原型，ZIP 的内部类型由后端安全解析确认。 */
+  /** 按所选入口追加文档或原型，ZIP 的内部类型由后端安全解析确认。 */
   const selectFiles = (event: ChangeEvent<HTMLInputElement>, kind: 'document' | 'html'): void => {
     const picked = Array.from(event.target.files ?? [])
     event.target.value = ''
@@ -137,44 +117,7 @@ export default function RequirementMaterialInputs({
     }
     setSelectionError([...notices].join(' '))
     onFilesChange?.(next)
-    invalidateMerge()
   }
-
-  /** 仅提取已核实的事实级条目（剔除推断并去重限长），在合并需求时保留 HTML 交互触发等关键细节。 */
-  const extractMaterialFacts = (locations?: Array<Record<string, unknown>>): string[] => {
-    const seen = new Set<string>()
-    const facts: string[] = []
-    for (const item of locations ?? []) {
-      if (item.certainty !== 'fact' || typeof item.text !== 'string') continue
-      const text = item.text.trim().slice(0, 4000)
-      if (!text || seen.has(text)) continue
-      seen.add(text)
-      facts.push(text)
-      if (facts.length >= 120) break
-    }
-    return facts
-  }
-
-  /** 汇总所有成功条目的摘要、高确定性事实和呈现参考；完整截图候选由创建流程单独保存。 */
-  const recognizedMaterials = (): Parameters<typeof mergeRequirementMaterials>[1] => [
-    ...files.flatMap((draft) => draft.status === 'recognized' ? draft.evidence?.entries.map((entry) => {
-      const facts = extractMaterialFacts(entry.sourceLocations)
-      return {
-        name: entry.name, kind: entry.kind, observations: entry.observations,
-        visualNotes: entry.visualNotes, issues: entry.issues,
-        ...(facts.length ? { facts } : {})
-      }
-    }) ?? [] : []),
-    ...value.flatMap((image) => {
-      if (image.status !== 'recognized' || !image.evidence) return []
-      const facts = extractScreenshotMergeFacts(image.evidence.recognition)
-      return [{
-        name: image.file.name, kind: 'image' as const, observations: image.evidence.observations,
-        visualNotes: image.evidence.visualNotes,
-        ...(facts.length ? { facts } : {})
-      }]
-    })
-  ]
 
   const fileUnitCount = countRequirementFileUnits(files)
   const fileLimitReached = files.length >= MAX_REQUIREMENT_FILES || fileUnitCount >= MAX_REQUIREMENT_FILES
@@ -186,55 +129,9 @@ export default function RequirementMaterialInputs({
     ? (selectionError && !selectionError.includes(`最多添加 ${MAX_REQUIREMENT_FILES} 份`) ? `${selectionError} ${fileLimitError}` : fileLimitError)
     : selectionError
 
-  /** 不打开预览弹窗；合并成功后直接更新原需求输入框，并避免未编辑时重复叠加。 */
-  const startMerge = async (): Promise<void> => {
-    const materials = recognizedMaterials()
-    if (busy || fileLimitExceeded || !materials.length || value.some((image) => image.status !== 'recognized') ||
-      files.some((file) => file.status !== 'recognized')) return
-    const base = lastMerge.current?.applied === description ? lastMerge.current.base : description
-    const controller = new AbortController()
-    mergeAbort.current = controller
-    setMerging(true)
-    setMergeError('')
-    setMergeProgress('正在将材料整理为连贯的需求描述…')
-    setMergeLiveOutput(undefined)
-    onMergedChange?.(false)
-    try {
-      const result = await mergeRequirementMaterials(base, materials, controller.signal, (message, liveOutput) => {
-        setMergeProgress(message)
-        if (liveOutput) setMergeLiveOutput(liveOutput)
-      })
-      if (!controller.signal.aborted) {
-        onDescriptionChange?.(result.description)
-        onMergedChange?.(true)
-        lastMerge.current = { base, applied: result.description }
-      }
-    } catch (reason) {
-      if (!controller.signal.aborted) setMergeError(reason instanceof Error ? reason.message : '合并需求失败，请重试。')
-    } finally {
-      if (mergeAbort.current === controller) { mergeAbort.current = undefined; setMerging(false); setMergeLiveOutput(undefined) }
-    }
-  }
-
-  /** 取消在途汇总不改变需求文字，也不停止其他独立材料操作。 */
-  const cancelMerge = (): void => {
-    mergeAbort.current?.abort()
-    mergeAbort.current = undefined
-    setMerging(false)
-    setMergeLiveOutput(undefined)
-  }
-
   const hasMaterials = value.length > 0 || files.length > 0
   const queuedIds = new Set(recognition.queuedIds)
-  const pendingCount = [...value, ...files].filter((item) => item.status === 'pending' && !queuedIds.has(item.id)).length
   const recognizing = [...value, ...files].some((item) => item.status === 'recognizing')
-  const startDisabled = busy || pendingCount === 0
-  const startHint = pendingCount > 0 ? recognizing ? '将未开始的材料加入队列，当前识别结束后会自动继续。' :
-    '开始识别当前待识别材料；同批截图联合识别，其他材料串行处理。' :
-    queuedIds.size > 0 ? '材料已加入队列，当前识别结束后会自动开始，无需重复点击。' :
-    recognizing ? '当前材料正在识别，可继续上传其他材料，再点击开始识别加入队列。' : '请先添加待识别材料。'
-  const allRecognized = hasMaterials && value.every((image) => image.status === 'recognized') &&
-    files.every((file) => file.status === 'recognized')
   const uploadActions = <div className={cx('requirement-material-actions')}>
     <span className={cx('requirement-material-upload-label')}>添加需求材料</span>
     <div className={cx('requirement-material-toolbar', Boolean(children) && 'requirement-material-toolbar--embedded')}>
@@ -260,16 +157,6 @@ export default function RequirementMaterialInputs({
         onClick={() => imagePicker.current?.click()}>UI 截图</MaterialUploadButton>
       </div>
     </div>
-    <Button className={cx('requirement-material-start')} type="primary"
-      style={startDisabled ? undefined : {
-        color: 'var(--modal-accent)',
-        background: 'color-mix(in srgb, var(--modal-accent) 14%, var(--modal-surface))',
-        boxShadow: 'none',
-        textShadow: 'none'
-      }}
-      title={startHint} disabled={startDisabled} onClick={() => recognition.start()}>
-      {`开始识别（${pendingCount}）`}
-    </Button>
   </div>
   const materialContent = !children || hasMaterials || displayError ? <div className={cx('requirement-materials', Boolean(children) && 'requirement-materials--embedded')}>
     {!children ? uploadActions : null}
@@ -285,19 +172,6 @@ export default function RequirementMaterialInputs({
         onStart={() => recognition.start(image.id)}
         onStop={() => recognition.stop(image.id)} onRemove={() => { setSelectionError(''); recognition.removeImage(image.id) }} />)}
     </ul> : null}
-    {hasMaterials ? <>
-      <div className={cx('requirement-material-merge')}>
-        <Button type="primary" icon={<ActionTooltip title="由模型整理为连贯需求并直接回填，可继续编辑；不在此做冲突或合理性评审。">
-          <InfoCircleOutlined aria-hidden="true" />
-        </ActionTooltip>} disabled={!allRecognized || fileLimitExceeded || busy} style={{ borderRadius: 6 }}
-          onClick={() => void startMerge()}>材料合并</Button>
-        {merging ? <span className={cx('requirement-material-merge-progress')} role="status">{mergeProgress}</span> : null}
-        {merging ? <Button type="text" size="small" onClick={cancelMerge}>取消</Button> : null}
-      </div>
-      {merging ? <MaterialLiveOutputDrawer liveOutput={mergeLiveOutput} compact /> : null}
-      {mergeError ? <Alert className={cx('requirement-material-merge-error')} type="error" showIcon
-        message={mergeError} action={<Button size="small" onClick={() => void startMerge()}>重试</Button>} /> : null}
-    </> : null}
   </div> : null
   return <>
     <input id={id} ref={imagePicker} type="file" accept={REQUIREMENT_IMAGE_ACCEPT} multiple hidden disabled={busy} onChange={selectImages} />

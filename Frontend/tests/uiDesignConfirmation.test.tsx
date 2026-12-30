@@ -378,7 +378,15 @@ test('生成方式与参考下拉列出真实图片和 HTML，选择绑定不触
     assert.equal(selects.length, 1)
     assert.equal(selects[0].props.size, 'middle', '生成方式使用与模板按钮一致的标准控件高度')
     assert.equal(selects[0].props.popupClassName, 'xa-ui-design-artifact-select-popup', '浮层使用独立明暗主题样式')
-    assert.deepEqual(selects[0].props.options.map((option: { label: string }) => option.label), ['默认', '页面模板', '原型或 UI 截图'])
+    const modeOptionText = (label: unknown): string => {
+      if (typeof label === 'string') return label
+      const el = label as { props?: { children?: { props?: { children?: string } } | string } }
+      if (typeof el?.props?.children === 'string') return el.props.children
+      return String(el?.props?.children?.props?.children ?? '')
+    }
+    assert.deepEqual(selects[0].props.options.map((option: { label: unknown }) => modeOptionText(option.label)), ['默认', '页面模板', '原型或 UI 截图'])
+    const defaultOptionLabel = selects[0].props.options[0].label as { props?: { title?: string } }
+    assert.equal(defaultOptionLabel?.props?.title, '不参考任何材料（包括PRD文档、HTML原型、UI截图）以及页面模板')
     await act(async () => { selects[0].props.onChange('reference') })
     selects = root.root.findAllByType(Select)
     assert.equal(selects.length, 2)
@@ -395,7 +403,7 @@ test('生成方式与参考下拉列出真实图片和 HTML，选择绑定不触
     await act(async () => root!.update(view([], 'empty')))
     selects = root.root.findAllByType(Select)
     assert.equal(selects.length, 1)
-    assert.deepEqual(selects[0].props.options.map((option: { label: string }) => option.label), ['默认', '页面模板', '原型或 UI 截图'],
+    assert.deepEqual(selects[0].props.options.map((option: { label: unknown }) => modeOptionText(option.label)), ['默认', '页面模板', '原型或 UI 截图'],
       '没有既有材料也保留参考方式，用户可直接添加 UI 截图')
     await act(async () => { selects[0].props.onChange('reference') })
     selects = root.root.findAllByType(Select)

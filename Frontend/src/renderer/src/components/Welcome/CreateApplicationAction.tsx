@@ -2,7 +2,9 @@ import { PlusOutlined } from '@ant-design/icons'
 import { Form, message, Modal } from 'antd'
 import { useEffect, useRef, useState } from 'react'
 import { useBranchNameValidation } from '../../hooks/useBranchNameValidation'
+import { MAX_REQUIREMENT_DESCRIPTION_LENGTH } from '../../constants/applicationRequirements'
 import { initializeApplication } from '../../service/applicationLifecycle'
+import { validateBranchName, validateRepoUrl } from '../../service/repositoryBranch'
 import { prepareRequirementImageUploads } from '../../service/requirementMaterials'
 import { prepareRequirementFileUploads } from '../../service/requirementMaterialFiles'
 import { createPagePlanningThreadId } from '../../service/applicationPagePlanning'
@@ -11,6 +13,7 @@ import { encryptSensitiveDatasourceFields } from '../../service/databaseCredenti
 import type { ApplicationConfig, ApplicationDraft, ApplicationLifecycle } from '../../typings'
 import { cx } from '../../utils'
 import ApplicationForm from './ApplicationForm'
+import { validateRequirementMaterialsError } from './ApplicationRequirementMaterialsFields'
 import WelcomeActionCard from './WelcomeActionCard'
 import WelcomeModalTitle from './WelcomeModalTitle'
 import './ApplicationFormModal.less'
@@ -27,6 +30,40 @@ type Props = {
   theme: 'dark' | 'light'
 }
 
+/** 按新建应用表单的全部校验规则计算「创建并规划页面」按钮的禁用原因；返回 null 表示已全部通过。 */
+export function getCreateApplicationDisabledReason(input: {
+  projectPath: string
+  appName: string
+  senario: string
+  primaryColor: string
+  repoUrl: string
+  branchName: string
+  requirementImages: ApplicationDraft['requirementImages']
+  requirementFiles: ApplicationDraft['requirementFiles']
+  branchChecking: boolean
+  branchError?: string | null
+}): string | null {
+  const materialError = validateRequirementMaterialsError(
+    input.requirementImages ?? [],
+    input.requirementFiles ?? []
+  )
+  if (materialError) return materialError
+  if (!input.projectPath.trim()) return '请选择项目创建位置'
+  if (!input.appName.trim()) return '请填写应用名称'
+  if (input.senario.length > MAX_REQUIREMENT_DESCRIPTION_LENGTH) {
+    return `应用需求描述最多支持 ${MAX_REQUIREMENT_DESCRIPTION_LENGTH.toLocaleString('en-US')} 字，请精简后再创建。`
+  }
+  const repoError = validateRepoUrl(input.repoUrl)
+  if (repoError) return repoError
+  if (!input.branchName.trim()) return '请输入版本号'
+  const branchFormatError = validateBranchName(input.branchName)
+  if (branchFormatError) return branchFormatError
+  if (input.branchChecking) return '正在校验版本号分支…'
+  if (input.branchError) return input.branchError
+  if (!/^#[0-9a-fA-F]{6}$/.test(input.primaryColor)) return '主题色必须是 #RRGGBB 格式'
+  return null
+}
+
 // 创建应用基础配置，并把新应用交给独立的全屏规划页。
 export default function CreateApplicationAction({ onStartPlanning, theme }: Props): JSX.Element {
   const [form] = Form.useForm<ApplicationDraft>()
@@ -36,14 +73,28 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
   const [selectingParent, setSelectingParent] = useState(false)
   const creationIdentity = useRef({ id: createApplicationId(), threadId: createPagePlanningThreadId() })
   const branchEdited = useRef(false)
+  const projectPathValue = Form.useWatch('projectPath', form) ?? ''
+  const appNameValue = Form.useWatch('appName', form) ?? ''
+  const senarioValue = Form.useWatch('senario', form) ?? ''
+  const primaryColorValue = Form.useWatch(['theme', 'primaryColor'], form) ?? '#6b3cf0'
   const branchName = Form.useWatch('branchName', form) ?? 'v1_0'
   const repoUrl = Form.useWatch('repoUrl', form) ?? ''
   const requirementImages = Form.useWatch('requirementImages', form) ?? []
   const requirementFiles = Form.useWatch('requirementFiles', form) ?? []
-  const recognizingMaterial = [...requirementImages, ...requirementFiles]
-    .some((material) => material.status === 'recognizing' || material.status === 'pending')
   const branchValidation = useBranchNameValidation({
     enabled: modalOpen, repoUrl, branchName, localNames: [], suggestionBase: 'v1_0', includeBase: true
+  })
+  const createDisabledReason = getCreateApplicationDisabledReason({
+    projectPath: projectPathValue,
+    appName: appNameValue,
+    senario: senarioValue,
+    primaryColor: primaryColorValue,
+    repoUrl,
+    branchName,
+    requirementImages,
+    requirementFiles,
+    branchChecking: branchValidation.checking,
+    branchError: branchValidation.error
   })
   useEffect(() => {
     // 只调整未手动修改的默认值；用户输入后只展示推荐，不再自动覆盖。
@@ -89,7 +140,7 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         await form.validateFields()
       } catch {
         // 表单校验失败时就地展示错误并给出顶部轻提示；隐藏材料字段映射回可见的 senario 区域滚动定位。
-        const hiddenMaterialFields = new Set(['requirementImages', 'requirementFiles', 'requirementMaterialsMerged'])
+        const hiddenMaterialFields = new Set(['requirementImages', 'requirementFiles'])
         const invalidFields = form.getFieldsError().filter((field) => field.errors.length > 0)
         const firstInvalidField = invalidFields.find((field) => !hiddenMaterialFields.has(String(field.name[0]))) ?? invalidFields[0]
         if (firstInvalidField) {
@@ -135,8 +186,15 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         hasDynamicRoutes: false,
         lastOpenedAt: Date.now()
       }
-      const imageUploads = await prepareRequirementImageUploads(values.requirementImages ?? [])
-      const fileUploads = await prepareRequirementFileUploads(values.requirementFiles ?? [])
+      // 仅提交已成功识别的材料，未识别或识别失败的材料忽略且不进入设计阶段上下文。
+      const recognizedImages = (values.requirementImages ?? []).filter(
+        (image) => image.status === 'recognized' && Boolean(image.evidence)
+      )
+      const recognizedFiles = (values.requirementFiles ?? []).filter(
+        (file) => file.status === 'recognized' && Boolean(file.evidence?.entries.length)
+      )
+      const imageUploads = await prepareRequirementImageUploads(recognizedImages)
+      const fileUploads = await prepareRequirementFileUploads(recognizedFiles)
       const created = await initializeApplication(application, persistedSchema, planningThreadId, imageUploads, fileUploads)
       const persistedApplication = await saveApplication({ ...created.application, planningThreadId })
       // 业务功能埋点：新建应用完成
@@ -181,7 +239,10 @@ export default function CreateApplicationAction({ onStartPlanning, theme }: Prop
         maskClosable={false}
         maskTransitionName=""
         okText="创建并规划页面"
-        okButtonProps={{ disabled: branchValidation.checking || Boolean(branchValidation.error) || recognizingMaterial }}
+        okButtonProps={{
+          disabled: Boolean(createDisabledReason),
+          title: createDisabledReason ?? undefined
+        }}
         cancelButtonProps={{ disabled: creating }}
         closable={!creating}
         onCancel={() => { if (!creatingRef.current) setModalOpen(false) }}

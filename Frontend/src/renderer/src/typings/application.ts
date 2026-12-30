@@ -569,8 +569,6 @@ export interface ApplicationDraft {
   senario: string
   requirementImages?: RequirementImageDraft[]
   requirementFiles?: RequirementFileDraft[]
-  /** 有材料时只有显式执行合并并把识别摘要回填到需求描述后才允许创建。 */
-  requirementMaterialsMerged?: boolean
   projectPath: string
   repoUrl: string
   /**

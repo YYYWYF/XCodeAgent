@@ -261,6 +261,12 @@ def read_requirement_materials(workspace: str | Path, thread_id: str) -> list[Re
     return manifest.images if manifest else []
 
 
+def read_requirement_document_materials(workspace: str | Path, thread_id: str) -> list[RequirementDocumentRecord]:
+    """需求阶段读取当前线程已成功识别并落盘的文档与 HTML 原型结果。"""
+    manifest = _read_optional_manifest(workspace, thread_id)
+    return manifest.documents if manifest else []
+
+
 def _reference_pages(pages: list[dict], deleted_ids: set[str]) -> dict[str, str]:
     """按稳定 ID 保留当前 ProductPlan 中未删除的业务页。"""
     return {

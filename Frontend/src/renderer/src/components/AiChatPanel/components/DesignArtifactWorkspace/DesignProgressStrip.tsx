@@ -21,6 +21,8 @@ type ProgressInput = {
   planningEntered?: boolean
   pages: Array<{ status?: string }>
   workflow?: WorkflowRunPayload
+  /** 点击进度条中已到达的步骤时切换到对应视图（需求文档 / UI 设计稿总览清单）。 */
+  onStepSelect?: (step: 'requirements' | 'ui-design') => void
 }
 
 /** 按原型三步口径计算设计进度，页面完成数只认当前 confirmed 状态。 */
@@ -63,16 +65,40 @@ export default function DesignProgressStrip(input: ProgressInput): ReactElement 
   const steps = buildDesignProgressSteps(input)
   return (
     <ol className={cx('design-progress-steps')} aria-label="设计阶段进度">
-      {steps.map((step) => (
-        <li key={step.key} className={cx(`is-${step.state}`)} aria-current={step.state === 'active' ? 'step' : undefined}>
-          <span className={cx('design-progress-marker')} aria-hidden="true">
-            {step.state === 'done' ? <CheckOutlined /> : null}
-          </span>
-          <strong>{step.name}</strong>
-          <p className={cx('design-progress-caption')}>{step.caption}</p>
-          <p className={cx('design-progress-state')}>{step.label}</p>
-        </li>
-      ))}
+      {steps.map((step) => {
+        const selectable = Boolean(
+          input.onStepSelect &&
+          (step.key === 'requirements' || (step.key === 'ui-design' && input.requirementsConfirmed))
+        )
+        /** 点击或按回车/空格切换到对应的需求文档或 UI 设计稿清单视图。 */
+        const handleSelect = (): void => {
+          if (!selectable || step.key === 'planning-entry') return
+          input.onStepSelect?.(step.key)
+        }
+        return (
+          <li
+            key={step.key}
+            className={cx(`is-${step.state}`, selectable && 'is-clickable')}
+            aria-current={step.state === 'active' ? 'step' : undefined}
+            role={selectable ? 'button' : undefined}
+            tabIndex={selectable ? 0 : undefined}
+            onClick={selectable ? handleSelect : undefined}
+            onKeyDown={selectable ? (event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                handleSelect()
+              }
+            } : undefined}
+          >
+            <span className={cx('design-progress-marker')} aria-hidden="true">
+              {step.state === 'done' ? <CheckOutlined /> : null}
+            </span>
+            <strong>{step.name}</strong>
+            <p className={cx('design-progress-caption')}>{step.caption}</p>
+            <p className={cx('design-progress-state')}>{step.label}</p>
+          </li>
+        )
+      })}
     </ol>
   )
 }
