@@ -43,12 +43,23 @@ class InventoryImpact(InputModel):
 class Conflict(InputModel):
     """一轮只处理同一类取舍，避免用户同时批准相互依赖的变更。"""
 
-    kind: Literal["source", "request"]
+    kind: Literal["source", "request", "revision_source"]
     question: Answer
-    requirement: Answer
+    requirement: Answer | None = None
+    change: Answer | None = None
     evidence: Answer
     proposal: Answer
     impacts: list[InventoryImpact] = Field(default_factory=list, max_length=160)
+
+    @model_validator(mode="after")
+    def check_basis(self) -> "Conflict":
+        """仅修订来源缺口使用本次变更，禁止把用户意见标成正式需求。"""
+        if self.kind == "revision_source":
+            if not self.change or not self.change.strip() or self.requirement is not None:
+                raise ValueError("revision_source 必须填写 change，不能填写 requirement。请重新核对当前字段，已有来源但取值口径不明时应返回 questions。")
+        elif not self.requirement or not self.requirement.strip() or self.change is not None:
+            raise ValueError("请提供原需求依据 requirement，不填写 change。")
+        return self
 
     def check_inventory(self, data: dict) -> None:
         """影响仅供审阅，禁止模型伪造现有接口或将一个页面的移除扩大到其他页面。"""
@@ -127,6 +138,8 @@ class Review(InputModel):
             # 冲突决策和普通回答分开记录，回答不能授权修改需求或替代补充来源。
             if decisions.mode != "explain" or not decisions.note.strip():
                 raise ValueError("请补充新的处理意见，或先完成来源调整或需求修订。")
+            if conflict.kind == "revision_source":
+                lines.append(f"本次变更（非原需求）：{conflict.change}")
             lines.extend(["待核对：" + conflict.question,
                           "本轮意见（取代冲突的旧意见，仍须遵循已确认需求）：" + decisions.note])
         elif gaps and decisions.mode not in {"infer", "adjust"}:
@@ -198,6 +211,10 @@ def read_problems(raw: str, stamp: str, feedback: str, history: str, fields: set
         try:
             problems = Problems.model_validate_json(body)
         except ValidationError as exc:
+            # 将冲突依据的具体校验原因交给原有纠错轮次，不回显模型原文。
+            for issue in exc.errors(include_input=False):
+                if issue["loc"] == ("conflict",) and issue["type"] == "value_error":
+                    raise ValueError(str(issue["ctx"]["error"])) from exc
             raise ValueError("AI 返回的问题格式不完整，请重新生成。") from exc
         question = problems.conflict.question if problems.conflict else ("来源不足" if problems.gaps else "待澄清")
     else:

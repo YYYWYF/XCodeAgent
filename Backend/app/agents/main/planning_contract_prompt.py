@@ -72,9 +72,7 @@ def resource_markdown(resources: list, *, suggest_names: bool = True) -> str:
 
 
 def _related_groups(context: dict) -> set[str]:
-    """修订锁定原分组，新接口优先匹配业务名和来源表，缺少线索时参考同页接口。"""
-    if previous := context.get("previous"):
-        return {previous["id"]}
+    """新接口优先匹配业务名和来源表，缺少线索时参考同页接口。"""
     pages = {item["pageId"] for item in context["items"]}
     neighbors = {row["name"] for row in context.get("inventory", []) if row["pageId"] in pages}
     tables = {row["table"].casefold() for row in context["resources"] if row.get("table")}
@@ -169,7 +167,7 @@ def contract_context(context: dict, *, frontend_only: bool = False) -> str:
         sections.append(table("表设计说明", [
             {"表名": d["table"], "说明": d["description"]} for d in context["tableDesigns"]
         ]))
-    if context["directory"]:
+    if context["directory"] and not context.get("previous"):
         sections.extend(_directory_sections(context))
     if previous := context.get("previous"):
         sections.append("## 上一版契约\n\n" + render_single_contract(previous))
@@ -191,6 +189,7 @@ _TASK = """# 任务
 - 同组类型仅在字段、类型及约束完全一致时复用，否则另取名。独立定义本接口直接和间接引用的全部类型，包括复用类型。"""
 
 _BACKEND = """- 分组前缀和接口完整路径均以 /api 开头且只加一次，如 /api/orders、/api/orders/{id}。
+- 原值返回的字段沿用来源类型和可空性，未指定时不换算单位、不补默认值、不将 null 转为零。
 - 按业务含义用小驼峰，明确别名优先，其次沿用来源业务词和建议名，不按控件改名。不得虚构字段。
 - 枚举沿用对外编码；未规定编码时用明确的业务枚举，筛选和响应一致。单一关键词搜索用 string 参数 keyword。"""
 
@@ -220,6 +219,7 @@ _OUTPUT = "\n\n".join([
     "将 <分组标识> 替换为实际标识。无请求参数或类型时省略对应章节。",
     table_format("接口分组", SINGLE_GROUP_COLUMNS),
     table_format("接口 <分组标识>", SINGLE_ENDPOINT_COLUMNS),
+    "接口表必须恰好有一条数据行，只写当前接口的最终版本。禁止输出其他接口、其参数和当前接口未引用的类型。"
     "接口标识用「分组标识.操作标识」，操作标识用英文小驼峰。请求体、响应体填写类型，无则留空。错误码以逗号分隔。",
     table_format("请求参数 <分组标识>", "接口 位置 参数 类型 必填 可空 说明"),
     "参数位置为 path、query 或 header。接口填写完整标识。",
@@ -229,12 +229,17 @@ _OUTPUT = "\n\n".join([
 
 
 def contract_prompt(context: dict, source_rules: str, *, frontend_only: bool = False) -> str:
-    """普通后端始终提供两类响应规则，由模型根据业务语义选用。"""
+    """首次生成和修订均输出当前接口的完整契约。"""
     rules = [_TASK, _DIRECT if frontend_only else _BACKEND]
     if source_rules:
         rules.append(source_rules)
     if context.get("previous"):
-        rules.append("以原契约为基线，仅修改受影响内容，保留未涉及的标识、路由及字段。")
+        rules.append("以原契约为基线，仅修改受影响内容，保留未涉及的标识、路由及字段。"
+                     "移除响应字段时，从所属对象的数据类型表中移除对应字段行，保留接口定义、请求参数和其他响应字段。"
+                     "不得因来源表仍有该列而恢复已移除的字段。")
+        rules.append("""对比已确认的业务需求、上一版契约和本次实际修改。只有新增了需求尚未记录且用户可感知的业务能力时，在契约末尾另起一行追加 <!-- 需求增量：一句具体的业务变化 -->，以实际业务变化替换示例文字。
+例如新增展示商品价格、新增可选筛选条件、扩展可办理的业务范围。判断业务含义，不按是否新增字段判断。
+仅删除无依赖字段、改技术名称或结构、补内部标识、修正说明、实现已有需求时，不追加注释。不得把与原需求的冲突延后作为需求增量。""")
     if context.get("inferred"):
         rules.append("仅推断已授权字段，在说明中标注【推断生成】及依据。")
     if not frontend_only and not context.get("runiu"):

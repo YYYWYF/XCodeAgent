@@ -146,7 +146,8 @@ def _outcome(row: DraftEntry, result: dict, match_only: bool) -> DraftEntry:
         return DraftEntry(**values, status="matched", matchId=uuid4().hex, reason=result.get("reason", ""))
     if not result.get("contract"):
         raise ValueError("没有返回可审阅的契约。")
-    return DraftEntry(**values, status="ready", draftId=uuid4().hex, contract=result["contract"])
+    return DraftEntry(**values, status="ready", draftId=uuid4().hex, contract=result["contract"],
+                      requirementAddition=result.get("requirementAddition", "") if row.revision else "")
 
 
 def _process(state: dict, request, config: dict, token: str) -> dict:
@@ -190,6 +191,11 @@ def _process(state: dict, request, config: dict, token: str) -> dict:
             row.source = Resource.model_validate(request.source) if request.source else None
             if request.action == "contract":
                 review = _review(original, request) if request.reviewId else original.review
+                # 补列只会改变实时结构。正式契约、绑定或需求已更新时不能拿旧意见继续修订。
+                if (request.decisions and review and review.problems.conflict
+                        and review.problems.conflict.kind in {"source", "revision_source"}
+                        and original.revisionBase != revision_base(state, name)):
+                    raise ValueError("需求、原契约或正式绑定已变化，请刷新后重新发起修改。")
                 state = {**state, "contract_review": review}
             elif original.review and row.source == original.source:
                 raise ValueError("请先处理当前接口的生成前核对问题。")

@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react'
-import { Button, Checkbox, Drawer, Modal, Tag, Tooltip, Typography } from 'antd'
+import { Button, Checkbox, Modal, Tag, Tooltip, Typography } from 'antd'
 import { CaretDownOutlined, FileTextOutlined, LoadingOutlined } from '@ant-design/icons'
 import './ContractTable.less'
 import type { PlanningBatch, PlanningInputs, SourceChoice } from '../../../../service/technicalPlanningConfiguration'
@@ -105,7 +105,7 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
       return updated
     })
     // 选择业务编排时打开资源选择区，允许纯计算接口不绑定资源。
-    if (!standalone && next.kind === 'compose' && (!panelOpen || active !== index)) select(index)
+    if (!standalone && next.kind === 'compose' && (!panelOpen || active !== index)) openArtifact(index)
     onChoose(index, next)
   }
 
@@ -176,7 +176,7 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
     const failed = (entry?.status === 'failed' && (bound || !!issues[index])) || failedContracts.has(name)
     const retrySave = bound && !!contract && !contract.changed && contracts.saveRetries.has(name)
     const recommend = !bound && !problem && source?.kind !== 'compose' && sourceRow?.selectable === 'match'
-    const ready = !issues[index] && !done && !queued && !problem && !retrySave && !failed &&
+    const ready = !issues[index] && !done && !queued && !problem && !retrySave &&
       (!bound || contract?.selectable === 'generate')
     const waitingForGeneration = inGeneration && !done && !problem && !failed && !retrySave && !generating
     const state = generating ? '生成中' : matching ? matches.sourceStage : done ? '已完成'
@@ -186,16 +186,15 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
       : decision ? '待决策' : problem ? '待澄清' : failed ? bound ? '生成失败' : '匹配失败'
       : loading ? '读取中' : issues[index] ? '待配置'
       : inputs.pendingUpdates?.includes(name) ? '待更新' : '待生成'
-    const generateLabel = inputs.pendingUpdates?.includes(name) ? '重新生成' : '生成契约'
     const blocked = locked || loading || matches.locked || contracts.locked
     // 只有能打开任务时才展示入口，运行中的队列保留对应操作。
-    const queueAction = bound ? generateLabel : 'AI 推荐来源'
-    const action = generating || waitingForGeneration ? generateLabel
+    const queueAction = bound ? '生成契约' : 'AI 推荐来源'
+    const action = generating || waitingForGeneration ? '生成契约'
       : matching ? 'AI 推荐来源' : done ? '查看契约' : retrySave ? '重试保存'
       : decision ? '处理冲突' : problem ? '继续澄清'
       : queued ? (blocked ? queueAction : '查看任务')
-      : recommend ? 'AI 推荐来源' : failed ? '查看详情'
-      : ready ? generateLabel : '配置来源'
+      : recommend ? 'AI 推荐来源'
+      : ready ? '生成契约' : '配置来源'
     const opened = panelOpen && active === index
     const batchRow = batchOptions.get(name)
     const checked = !!batchRow && isSelected(batchRow, contracts.selection)
@@ -207,7 +206,7 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
           onChange={event => batchRow && contracts.toggle([batchRow], event.target.checked)} />}
         <span aria-hidden="true">{'{ }'}</span>
         <Tooltip title={item.purpose} trigger={['hover', 'focus']}>
-          <button type="button" disabled={blocked} aria-haspopup={onOpenArtifact ? undefined : 'dialog'}
+          <button type="button" disabled={blocked}
             onClick={() => openArtifact(index)}>{name}</button>
         </Tooltip>
       </div></td>
@@ -224,6 +223,7 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
         if (retrySave && contract) return contracts.retrySave(contract)
         if (queued) return onBatchStart(name)
         if (recommend && sourceRow) return matches.recommend(sourceRow, '', () => select(index))
+        if (!ready && !problem) return openArtifact(index)
         select(index, ready ? 'generate' : 'panel')
         if (ready) onGenerate(index, !bound)
       }}>{action}</Button></td>
@@ -254,7 +254,7 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
     </tbody>
   }
 
-  /** 生成只挂载请求逻辑。澄清使用工作区侧栏，只有用户主动查看或配置接口才打开抽屉。 */
+  /** 后台生成不展示编辑器，只有澄清和冲突使用对话侧栏。 */
   function renderPanel(): ReactElement | null {
     if (!panelOpen && tableIndex !== undefined) {
       return canDesignTable ? renderEditor(tableIndex, true, () => setTableIndex(undefined), <></>) : null
@@ -277,13 +277,11 @@ export function ContractList({ standalone, panelOpen, panelBusy, backgroundTarge
         {content}
       </ContractSidePanel>
     }
-    return <Drawer placement="right" open width="min(680px, 94vw)"
-      className="planning-contract-drawer pc-conversation pct-panel" title={title + ' · ' + selected.name}
-      extra={onOpenArtifact && <Button size="small" disabled={processing} onClick={() => openArtifact(active)}>打开产物详情</Button>}
-      onClose={() => { setTableIndex(undefined); onClosePanel() }}
-      closable={!processing} maskClosable={!processing} keyboard={!processing}>
+    // 没有产物导航的宿主在清单下方内联配置，避免重复挂载契约详情抽屉。
+    return <section>
+      <Button size="small" disabled={processing} onClick={onClosePanel}>收起配置</Button>
       {content}
-    </Drawer>
+    </section>
   }
 
   return <div className="pi-contracts">

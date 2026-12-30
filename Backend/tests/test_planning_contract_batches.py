@@ -11,7 +11,7 @@ from app.services.application_config.repository import ApplicationConfigReposito
 from app.services.planning_contract_batches import batch_action
 from app.services.planning_contracts import merge_groups, parse_contract_markdown, scope
 from app.services.technical_planning_configuration import validate_step_confirmation
-from app.services.technical_planning_inputs import Resource, commit_planning_confirmation
+from app.services.technical_planning_inputs import Resource, advance, commit_planning_confirmation
 from app.workspace.planning_contract_drafts import batch_store, execution_id
 from app.workspace.planning_input_documents import read_planning_inputs, save_planning_inputs
 from app.workspace.technical_plan_source import render_single_contract
@@ -128,12 +128,47 @@ class ContractBatchTests(TestCase):
         updated = read_planning_inputs(self.workspace)
         self.assertNotIn("inventoryReview", updated)
         self.assertEqual(updated["pendingUpdates"], [shared])
+        self.assertEqual(updated["inventoryChanges"]["changed"], [shared])
+        self.assertIn(other, updated["inventoryChanges"]["unchanged"])
         self.assertEqual(updated["contracts"], {other: original["contracts"][other]})
         self.assertEqual(updated["sources"], original["sources"])
         self.state["technical_planning_inputs"] = updated
         self.process(self.start(shared), shared)
         self.confirm(self.answer(shared))
         self.assertNotIn("pendingUpdates", self.state["technical_planning_inputs"])
+
+    def test_saved_contract_can_follow_requirement_writeback(self):
+        """确认沿用契约时更新业务依据，拒绝来源指纹或调用条件不匹配的复用。"""
+        name = self.names[0]
+        pages = [{"pageId": "list", "name": "列表"}, {"pageId": "detail", "name": "详情"}]
+        self.state.update(planning_scope_id="scope", product_plan={"pages": pages})
+        items = self.state["technical_planning_inputs"]["items"]
+        commit_planning_confirmation(self.state, {"step": 2, "items": items})
+        self.state["technical_planning_inputs"] = read_planning_inputs(self.workspace)
+        self.process(self.start(name), name)
+        self.confirm(self.answer(name))
+        pages[0]["acceptance_criteria"] = ["列表显示标题"]
+        commit_planning_confirmation(self.state, {"step": 1, "configurationChanged": False})
+        review = read_planning_inputs(self.workspace)
+        self.state["technical_planning_inputs"] = review
+        original = review["contracts"][name].copy()
+        rows = [{**row, "purpose": "返回标题"} if row["name"] == name else row for row in review["items"]]
+        answer = {"step": 2, "items": rows, "reuseContracts": [name]}
+        changed = advance(self.state, 2, {**answer, "items": [{**rows[0], "initialLoad": True}, *rows[1:]]})
+        self.assertIn(name, changed["pendingUpdates"])
+        unchanged = advance(self.state, 2, {**answer, "items": review["items"]})
+        self.assertIn(name, unchanged["inventoryChanges"]["unchanged"])
+        self.assertIn(name, unchanged["contracts"])
+        review["contracts"][name]["fingerprint"] = "different"
+        self.assertIn(name, advance(self.state, 2, answer)["pendingUpdates"])
+        review["contracts"][name] = original
+        commit_planning_confirmation(self.state, answer)
+        result = read_planning_inputs(self.workspace)
+        self.assertEqual(result["inventoryChanges"]["reused"], [name])
+        self.assertNotIn(name, result.get("pendingUpdates", []))
+        self.assertEqual(result["contracts"][name]["markdown"], original["markdown"])
+        _, _, stamp = scope(result, name, result["sources"][0], self.workspace, state=self.state)
+        self.assertEqual(result["contracts"][name]["fingerprint"], stamp)
 
     def test_partial_binding_and_contract_confirmation(self):
         """跨页同名接口先生成并确认，未绑定的其他接口仍阻止汇总。"""
@@ -288,6 +323,44 @@ class ContractBatchTests(TestCase):
             self.assertIn("## 接口分组", generation)
             self.assertNotIn('"conflict"', generation)
 
+    def test_direct_price_mixed_result_requires_correction(self):
+        """价格可直接返回时纠正混合结论，不能静默丢弃模型报告的问题。"""
+        from app.agents.main.planning_contract_feasibility import Feasible, analyze_feasibility
+
+        context = dict(target="查询商品", items=[{"pageId": "list", "purpose": "展示价格"}],
+                       pages=[], kind="table", feedback="新增商品价格", history="", inferred=set(),
+                       resources=[{"kind": "table", "table": "product", "structure": {"columns": [
+                           {"name": "price", "type": "int", "required": False, "description": "商品价格"}
+                       ]}}])
+        mixed = ('{"status":"feasible","gaps":[{"requirement":"商品价格","reason":"未说明单位",'
+                 '"suggestion":"沿用原值","fields":["price"]}]}')
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[mixed, FEASIBLE, mixed, mixed]
+        ) as model:
+            args = dict(state={}, runiu=False, frontend_only=False, stamp="stamp", data={})
+            self.assertIsInstance(analyze_feasibility(context, **args), Feasible)
+            self.assertEqual(model.call_count, 2)
+            self.assertIn("通过结论不能附加其他字段", model.call_args.args[0])
+            with self.assertRaisesRegex(ValueError, "再次同时返回"):
+                analyze_feasibility(context, **args)
+
+    def test_direct_field_does_not_need_business_rule_inference(self):
+        """已有直取字段被单独列入推断缺口时重新核对，不进入授权对话。"""
+        from app.agents.main.planning_contract_feasibility import Feasible, analyze_feasibility
+
+        context = dict(target="查询库存", items=[{"pageId": "list", "purpose": "展示库存数量"}],
+                       pages=[], kind="table", feedback="", history="", inferred=set(),
+                       resources=[{"kind": "table", "table": "stock", "structure": {"columns": [
+                           {"name": "quantity", "type": "int", "required": False, "description": "库存数量"}
+                       ]}}])
+        gap = '{"gaps":[{"requirement":"库存数量","reason":"可空","suggestion":"确认空值处理","fields":["quantity"]}]}'
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", side_effect=[gap, FEASIBLE]
+        ) as model:
+            result = analyze_feasibility(context, state={}, runiu=False, frontend_only=False, stamp="stamp", data={})
+        self.assertIsInstance(result, Feasible)
+        self.assertIn("可直接取值时无需推断", model.call_args.args[0])
+
     def test_table_analysis_context_is_scoped(self):
         """首次核对只带接口用途和真实列，修订再补正式需求，不重复发送页面全文。"""
         from app.agents.main.planning_contract_feasibility import feasibility_prompt
@@ -303,6 +376,9 @@ class ContractBatchTests(TestCase):
                            "columns": [{"name": "product_no", "type": "varchar", "suggestedName": "productNo"}]
                        }}])
         prompt = feasibility_prompt(context, state=state, frontend_only=False, runiu=False)
+        self.assertIn("能直接取值的字段，来源即满足", prompt)
+        self.assertNotIn("商品价格", prompt)
+        self.assertNotIn("列表默认分页", prompt)
         self.assertEqual(prompt.count("按分类查询商品"), 1)
         for text in ("kind=source", "无法确定选哪个", "完整字段路径和含义", "product_no", "varchar", "list → 商品列表"):
             self.assertIn(text, prompt)
@@ -342,6 +418,49 @@ class ContractBatchTests(TestCase):
         self.assertIn("PageResult", detail)
         self.assertIn("OperationResult", detail)
 
+    def test_revision_omits_other_contracts_through_repair(self):
+        """同页同组的详情接口不进入列表修订的核对、生成或纠错提示。"""
+        target, detail = self.names[0], self.names[4]
+        batch = self.start(target, detail)
+        self.process(batch, target)
+        self.process(batch, detail)
+        self.confirm(self.answer(target, detail))
+        text = self.state["technical_planning_inputs"]["contracts"][target]["markdown"]
+        line = next(row for row in text.splitlines() if target in row)
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            side_effect=[FEASIBLE, text.replace(target, "错误名称"), line]
+        ) as model:
+            self.action("contract", target=target, source=self.source, saveDraft=True, feedback="调整接口说明")
+        self.assertEqual(model.call_count, 3)
+        for call in model.call_args_list:
+            prompt = call.args[0]
+            self.assertIn("上一版契约", prompt)
+            self.assertIn("todo.query0", prompt)
+            for other in (detail, "todo.query4", "/api/todos/query4", "已有 API 契约", "同页接口字段参考"):
+                self.assertNotIn(other, prompt)
+
+    def test_business_addition_stays_in_revision_draft(self):
+        """业务能力说明只用于保存后的提示，不进入正式契约。"""
+        target = self.names[0]
+        self.process(self.start(target), target)
+        self.confirm(self.answer(target))
+        from copy import deepcopy
+
+        group = deepcopy(self.state["technical_planning_inputs"]["contracts"][target]["group"])
+        group["schemas"]["Result"]["properties"]["price"] = {"type": "integer", "description": "商品价格"}
+        revised = render_single_contract(group)
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            side_effect=[FEASIBLE, revised + "\n<!-- 需求增量：商品列表新增价格展示 -->"]
+        ) as model:
+            row = self.action("contract", target=target, source=self.source, saveDraft=True,
+                              feedback="新增价格展示")["entries"][target]
+        self.assertEqual(model.call_count, 2)
+        self.assertIn("必须在生成前返回 kind=request", model.call_args_list[0].args[0])
+        self.assertEqual(row["requirementAddition"], "商品列表新增价格展示")
+        self.assertNotIn("需求增量", row["contract"]["markdown"])
+
     def test_repair_only_current_contract(self):
         """错误接口名只修当前预览，通过校验后仍须用户确认。"""
         target = self.names[0]
@@ -359,6 +478,30 @@ class ContractBatchTests(TestCase):
         self.assertEqual(entry["contract"]["markdown"], record["markdown"])
         self.assertEqual(entry["status"], "ready")
         self.assertNotIn(target, read_planning_inputs(self.workspace).get("contracts", {}))
+
+    def test_single_contract_retries_mixed_endpoints(self):
+        """同组详情误入列表时重新提交完整单接口稿，仍混入其他接口则拒绝覆盖。"""
+        target = self.names[0]
+        group = self.generate(self.state, self.config, target, self.source, match_only=False,
+                              drafts={}, feedback="")["contract"]["group"]
+        clean = render_single_contract(group)
+        detail = {**group["endpoints"][0], "name": "商品详情", "id": "todo.detail",
+                  "path": "/api/todos/{code}", "response_schema_ref": "Detail",
+                  "parameters": [{"name": "code", "in": "path", "required": True, "schema": {"type": "string"}}]}
+        mixed = render_single_contract({**group, "endpoints": [*group["endpoints"], detail],
+                                        "schemas": {**group["schemas"], "Detail": group["schemas"]["Result"]}})
+        args = dict(target=target, source=self.source, saveDraft=True)
+        with patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model",
+            side_effect=[FEASIBLE, mixed, clean, FEASIBLE, mixed, mixed]
+        ) as ai:
+            saved = self.action("contract", **args)["entries"][target]
+            self.assertEqual(saved["contract"]["markdown"], clean)
+            self.assertIn("完整单接口契约", ai.call_args.args[0])
+            with self.assertRaisesRegex(ValueError, "包含 2 个接口"):
+                self.action("contract", **args, draftId=saved["draftId"])
+            self.assertEqual(ai.call_count, 6)
+            self.assertEqual(self.action()["entries"][target]["draftId"], saved["draftId"])
 
     def test_repair_limits_heading_and_broken_section(self):
         """错误标题只替换标题行，列数不齐的表格只替换本节，不能提交整篇。"""
@@ -465,6 +608,64 @@ class ContractBatchTests(TestCase):
         self.action("cancelQuestion", mode="match", target=target, questionId=row["questionId"])
         self.assertNotIn(target, self.action(mode="match")["entries"])
         self.assertEqual(self.action()["entries"][target], original)
+
+    def test_revision_source_distinguishes_change_from_requirement(self):
+        """新增价格缺少来源时保留修改意图，不可冒充已确认需求。"""
+        from app.services.planning_contract_questions import Decisions, Review, read_problems
+
+        raw = ('{"conflict":{"kind":"revision_source","question":"如何获取价格？","change":"新增商品价格",'
+               '"evidence":"未提供价格字段","proposal":"商品列表展示价格"}}')
+        review = Review.model_validate(read_problems(raw, "stamp", "新增商品价格", "", set())["review"])
+        self.assertIsNone(review.problems.conflict.requirement)
+        history, _ = review.resolve(Decisions(mode="explain", note="使用销售价"), False)
+        self.assertIn("新增商品价格", history)
+        self.assertIn("使用销售价", history)
+        with self.assertRaises(ValueError):
+            read_problems(raw.replace('"change"', '"requirement"'), "stamp", "", "", set())
+
+    def test_retry_revision_source_rechecks_same_selection(self):
+        """原表补列无需切换选择，同轮重试重新分析并沿用新增字段的意见。"""
+        from app.services.planning_contract_questions import read_problems
+
+        target = self.names[0]
+        self.process(self.start(target), target)
+        self.confirm(self.answer(target))
+        previous = read_planning_inputs(self.workspace)
+        args = {"target": target, "source": self.source, "saveDraft": True}
+        raw = ('{"conflict":{"kind":"revision_source","question":"价格来源？","change":"新增价格",'
+               '"evidence":"缺少价格","proposal":"展示价格"}}')
+        results = [read_problems(raw, "old", "增加商品价格", "", set()) for _ in range(2)]
+        with patch("app.agents.main.planning_contract_feasibility.analyze_feasibility", side_effect=results) as analyze:
+            first = self.action("contract", **args, feedback="增加商品价格")["entries"][target]
+            second = self.action("contract", **args, reviewId=first["review"]["id"],
+                                 decisions={"mode": "supplement"})["entries"][target]
+        self.assertNotEqual(first["questionId"], second["questionId"])
+        self.assertEqual(analyze.call_args.args[0]["feedback"], "增加商品价格")
+        self.assertEqual(read_planning_inputs(self.workspace), previous)
+
+    def test_explain_after_adding_column_reloads_table(self):
+        """同表补列后提交说明，重新分析可见新增列和原修改，不复用旧回答。"""
+        target = self.names[0]
+        self.process(self.start(target), target)
+        self.confirm(self.answer(target))
+        source = Resource(kind="table", tables=[{"sourceId": "db", "table": "product"}]).model_dump()
+        args = {"target": target, "source": source, "saveDraft": True, "replaceSource": True}
+        raw = ('{"conflict":{"kind":"revision_source","question":"价格来源？","change":"新增价格",'
+               '"evidence":"缺少价格","proposal":"展示价格"}}')
+        table = {"kind": "table", "table": "product", "sourceId": "db", "apis": [target]}
+        columns = [{"name": "title", "type": "varchar"}]
+        updated = columns + [{"name": "sale_price", "type": "decimal"}]
+        with patch("app.services.planning_contracts.evidence", side_effect=[
+            [{**table, "fields": columns}], [{**table, "fields": updated}]
+        ]), patch("app.agents.main.planner.Settings.from_env"), patch(
+            "app.agents.main.planner._invoke_prompt_with_chat_model", return_value=raw
+        ) as model:
+            first = self.action("contract", **args, feedback="增加商品价格")["entries"][target]
+            self.action("contract", **args, reviewId=first["review"]["id"],
+                        decisions={"mode": "explain", "note": "已补充售价列"})
+        self.assertNotIn("sale_price", str(model.call_args_list[0]))
+        for text in ("sale_price", "增加商品价格", "已补充售价列"):
+            self.assertIn(text, str(model.call_args))
 
     def test_cancel_revision_question_preserves_saved_contract(self):
         """修订产生冲突后取消，原来源和正文保持不变，工作区不再有阻塞问题。"""

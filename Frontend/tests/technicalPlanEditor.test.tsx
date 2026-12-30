@@ -9,11 +9,12 @@ import { installRendererDom } from './rendererDomHarness'
 import DocPanel from '../src/renderer/src/components/AiChatPanel/components/DocPanel'
 import { ArchitectureSection } from '../src/renderer/src/components/AiChatPanel/components/DocPanel/TechnicalPlanDocSections'
 import PlanningContractOutline from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/PlanningContractOutline'
-import { PlanningContractContext } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/planningContractNavigation'
+import { PlanningContractContext, usePlanningContracts } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/planningContractNavigation'
 import { SourceRow } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/InventoryFields'
-import { describeImpacts, inventoryChanges } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/InventoryChanges'
+import { describeImpacts, inventoryChanges, reusableContracts } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/InventoryChanges'
 import { ContractSidePanel } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/ContractSidePanel'
 import { ContractConversation } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/ContractQuestions'
+import { ContractRequirementPrompt, savedRevisions } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/ContractRequirementPrompt'
 import TechnicalPlanningWorkspace from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace'
 import TechnicalConfigurationForm from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/TechnicalConfigurationForm'
 import { batchCandidates, batchRows, contractListView, generatedDrafts, isSelected, remainingTargets, retryableSaves, selectedDrafts, sourceApprovals } from '../src/renderer/src/components/AiChatPanel/components/TechnicalPlanningWorkspace/planningBatch'
@@ -53,6 +54,30 @@ test('待确认及正式技术规划均展示结构化文档', () => {
     assert.match(html, status === 'confirmed' ? /已确认/ : /待确认/)
     assert.doesNotMatch(html, /不显示的 Markdown 正文|<textarea|>原文<|>编辑</)
   }
+})
+
+test('汇总和确认期间保留接口目录，切换线程或显式清空后不复用', () => {
+  /** 只观察目录收到的接口名，模拟工作流连续推送。 */
+  function Outline({ workflow }: { workflow: WorkflowRunPayload }) {
+    return createElement('span', null, usePlanningContracts(workflow).inputs?.items[0]?.name)
+  }
+  const full = planningWorkflow({ state: { technical_planning_inputs: {
+    pages: [], items: [{ name: '查询商品列表', pageId: 'list' }]
+  } } })
+  let root!: ReactTestRenderer
+  act(() => { root = create(createElement(Outline, { workflow: full })) })
+  /** 每帧都检查目录，避免只检查最终结果漏掉中途闪烁。 */
+  function update(workflow: WorkflowRunPayload, visible: boolean) {
+    act(() => { root.update(createElement(Outline, { workflow })) })
+    assert.deepEqual(root.root.findByType('span').children, visible ? ['查询商品列表'] : [])
+  }
+  update(planningWorkflow({ state: { phase: 'technical_planning' } }), true)
+  update(planningWorkflow({ state: { phase: 'technical_planning_confirm' } }), true)
+  update(planningWorkflow({ state: { technical_planning_inputs: {} } }), false)
+  update(planningWorkflow(), false)
+  update(full, true)
+  update({ ...planningWorkflow(), threadId: 'other' }, false)
+  act(() => { root.unmount() })
 })
 
 test('左侧按页面列出共用契约，总进度去重，选中后打开独立接口', () => {
@@ -132,6 +157,63 @@ test('普通澄清只在点击后打开侧栏，取消不触发生成', () => {
   }
 })
 
+test('只有修订带来新增业务能力才询问同步需求，单纯技术变化不询问', () => {
+  const before = { markdown: '原契约', fingerprint: 'a', group: { endpoints: [] } }
+  const after = { markdown: '新契约', fingerprint: 'b', group: { endpoints: [], schemas: {
+    Product: { properties: { price: { type: 'integer', description: '商品价格' } } }
+  } } }
+  const inputs = { builtin: true, runiu: false, items: [{ pageId: 'list', name: '查询商品', purpose: '查询' }],
+    pages: [{ pageId: 'list', name: '商品列表', path: '/list', actions: [] }], contracts: { 查询商品: before } }
+  const batch: PlanningBatch = { batchId: 'batch', mode: 'generate', order: [], entries: {
+    查询商品: { status: 'ready', contract: after, revision: true }
+  } }
+  const targets = ['查询商品']
+  assert.deepEqual(savedRevisions(inputs, batch, targets), [])
+  batch.entries.查询商品.requirementAddition = '商品列表新增价格展示'
+  const [revision] = savedRevisions(inputs, batch, targets)
+  assert.match(revision.summary, /商品列表\n商品列表新增价格展示/)
+  assert.equal(revision.name, '查询商品')
+  const review = { ...inputs, contracts: { 查询商品: after },
+    inventoryReview: { pageIds: ['list'], previousPages: inputs.pages, affected: targets } }
+  const rows = [{ ...inputs.items[0], purpose: '查询商品及价格' }]
+  const analysis = { items: rows, coveredContracts: targets }
+  assert.deepEqual(reusableContracts(review, rows, analysis), targets)
+  assert.deepEqual(reusableContracts(review, rows, { items: rows, coveredContracts: [] }), [])
+  assert.deepEqual(reusableContracts(review, inputs.items, { items: inputs.items, coveredContracts: [] }), targets)
+  assert.deepEqual(reusableContracts(review, [{ ...rows[0], requiresLogin: true }], analysis), [])
+  assert.deepEqual(reusableContracts(review, [{ ...rows[0], purpose: '另加库存' }], analysis), [])
+  assert.deepEqual(savedRevisions({ ...inputs, contracts: {} }, batch, targets), [])
+  assert.deepEqual(savedRevisions({ ...inputs, contracts: { 查询商品: after } }, batch, targets), [])
+  batch.entries.查询商品.status = 'question'
+  assert.deepEqual(savedRevisions(inputs, batch, targets), [])
+})
+
+test('修改契约从生成到保存共用对话面板，完成后正文展示选择且默认不提交', () => {
+  const renderer = new ShallowRenderer()
+  const props = {
+    split: true, disabled: false, onClose: () => undefined, onChange: () => undefined,
+    inputs: { items: [], pages: [], builtin: false, runiu: false },
+    editor: { name: '商品详情', source: { kind: 'table', tables: [] } as SourceChoice, catalog: [],
+      changed: false, feedback: '新增商品价格', onSubmit: () => undefined, onChange: () => undefined }
+  }
+  try {
+    renderer.render(createElement(ContractRequirementPrompt, { ...props, changes: [], pending: true }))
+    const pending = renderer.getRenderOutput()
+    assert.match(renderToStaticMarkup(pending.props.children), /正在修改契约/)
+    renderer.render(createElement(ContractRequirementPrompt, { ...props, pending: false,
+      changes: [{ name: '商品详情', summary: '新增商品价格' }] }))
+    const saved = renderer.getRenderOutput()
+    assert.equal(saved.type, pending.type)
+    assert.equal(saved.key, pending.key)
+    const body = renderToStaticMarkup(saved.props.children)
+    assert.match(body, /新增商品价格.*API 契约已修改完成.*仅保留契约修改.*同步修订需求文档和产品规划/s)
+    assert.doesNotMatch(body, /需要同步的业务变化/)
+    assert.match(body, /<button[^>]*disabled/)
+  } finally {
+    renderer.unmount()
+  }
+})
+
 test('有冲突时直接呈现右侧对话，提供收起与取消两种操作', () => {
   const html = renderToStaticMarkup(createElement(ContractConversation, {
     inventory: { pages: [], items: [] }, pages: [], onConfigure: () => undefined, flushAnswers: async () => undefined,
@@ -146,6 +228,22 @@ test('有冲突时直接呈现右侧对话，提供收起与取消两种操作',
   assert.match(html, /收起/)
   assert.match(html, /取消澄清/)
   assert.doesNotMatch(html, /ant-drawer-mask/)
+})
+
+test('修订缺少数据来源时区分原契约与新增字段，允许单独换源或发起需求修订', () => {
+  const html = renderToStaticMarkup(createElement(ContractConversation, {
+    inventory: { pages: [], items: [] }, pages: ['商品列表'], onConfigure: () => undefined, flushAnswers: async () => undefined,
+    name: '查询商品', question: '如何获取价格？', feedback: '', error: '',
+    review: { id: 'review', feedback: '', decisions: { mode: 'supplement', note: '', answers: [] },
+      problems: { gaps: [], questions: [], conflict: { kind: 'revision_source', question: '如何获取价格？',
+        change: '新增商品价格', evidence: '未提供价格字段', proposal: '商品列表展示价格', impacts: [] } } },
+    locked: false, frontendOnly: false, pending: false, onFeedback: () => undefined,
+    onCancelRevision: () => undefined, onSave: () => undefined, onGenerate: () => undefined, onCancel: () => undefined
+  }))
+  for (const label of ['新增商品价格', '放弃本次修改，保留原契约', '去调整数据源', '调整后继续修改', '将本次修改纳入需求文档', '补充来源说明']) {
+    assert.ok(html.includes(label))
+  }
+  assert.doesNotMatch(html, /数据源与需求冲突|当前数据来源无法满足已确认需求/)
 })
 
 test('契约侧栏左拖加宽，收起和全屏切回分栏后保留宽度', () => {
@@ -175,11 +273,25 @@ test('契约侧栏左拖加宽，收起和全屏切回分栏后保留宽度', ()
   }
 })
 
-test('计划阶段首帧显示全部五个步骤并定位技术配置', () => {
-  const html = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, {
+test('计划交接期间隐藏旧契约步骤和默认选型，交接完成后直接显示当前确认步骤', () => {
+  const props = {
     workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: true,
     generating: false, preparingTemplate: false, onSubmit: async () => undefined
-  }))
+  }
+  /** 构造入口与不同技术步骤的工作流快照。 */
+  const workflowAt = (step: number) => planningWorkflow({ state: {
+    application_planning_interrupt: { gateId: 'gate-' + step, phase: 'planning_stage_entry',
+      clarification: { technicalPlanningStep: step } }
+  } })
+  for (const snapshot of [{}, { workflow: workflowAt(0) }, { enteringStage: true, workflow: workflowAt(4) }]) {
+    const pending = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, { ...props, ...snapshot }))
+    assert.match(pending, /正在同步技术规划/)
+    assert.doesNotMatch(pending, /技术配置|API 契约设计|aria-current="step"/)
+  }
+  const revised = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, { ...props, workflow: workflowAt(2) }))
+  assert.match(revised, /aria-current="step"[^>]*>.*?API 契约清单/)
+  assert.doesNotMatch(revised, /正在读取技术配置|正在同步技术规划/)
+  const html = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, { ...props, workflow: workflowAt(1) }))
   assert.match(html, /aria-current="step"[^>]*>.*?技术配置/)
   for (const step of ['技术配置', 'API 契约清单', 'API 契约设计', '生成规划', '确认规划']) {
     assert.ok(html.includes(step), step)
@@ -218,6 +330,21 @@ test('契约确认仍在第三步，第四步只展示汇总，第五步确认�
   }))
   assert.match(generatingHtml, /aria-current="step"[^>]*>.*?生成规划/)
   assert.match(generatingHtml, /正在生成技术规划/)
+
+  // 开发修订只需衔接现有模板，首次规划仍保留创建入口。
+  for (const revision of [true, false]) {
+    const html = renderToStaticMarkup(createElement(TechnicalPlanningWorkspace, {
+      workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: false,
+      generating: false, preparingTemplate: false, onSubmit: async () => undefined,
+      workflow: planningWorkflow({
+        summary: { status: 'completed', phase: 'technical_planning_confirm' },
+        state: { phase: 'technical_planning_confirm', template_start_pending: true,
+          template_reconcile_pending: revision, formal_revision: revision ? { sourceThreadId: 'dev' } : undefined }
+      })
+    }))
+    assert.match(html, revision ? /返回开发阶段/ : /生成应用模板/)
+    if (revision) assert.doesNotMatch(html, /生成应用模板|待生成模板|确认后生成模板/)
+  }
 
   const draftWorkflow = planningWorkflow({
     summary: { status: 'requires_user_input', phase: 'technical_planning' },
@@ -262,6 +389,22 @@ test('契约确认仍在第三步，第四步只展示汇总，第五步确认�
     assert.equal(submitted.length, 1)
     assert.equal((submitted[0] as { __applicationPlanningAction?: string }).__applicationPlanningAction, 'confirm')
     assert.equal(entered, 0)
+    // 确认时工作流会再次运行且暂时清空确认门，仍须停留在第五步。
+    await act(async () => {
+      root!.update(createElement(TechnicalPlanningWorkspace, {
+        workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: false,
+        generating: true, preparingTemplate: false,
+        workflow: planningWorkflow({
+          summary: { status: 'running', phase: 'technical_planning' },
+          state: { phase: 'technical_planning' }
+        }),
+        plan: draftPlan, product: productPlan,
+        onSubmit: async (answers) => { submitted.push(answers) }
+      }))
+    })
+    const active = root!.root.findByProps({ 'aria-current': 'step' })
+    assert.equal(active.findByType('strong').children.join(''), '确认规划')
+    assert.ok(!root!.root.findAllByType('strong').some(node => node.children.join('') === '正在生成技术规划'))
     await act(async () => {
       root!.update(createElement(TechnicalPlanningWorkspace, {
         workspaceRoot: '/workspace/app', applicationId: 'app', readOnly: false,
@@ -486,6 +629,17 @@ test('批量生成统一勾选已绑定、手选和缺少来源的接口，仅�
   const selected = new Map([['待匹配', '']])
   assert.ok(isSelected(rows.get('待匹配')!, selected))
   assert.ok(isSelected({ ...rows.get('待匹配')!, source: table, selectable: 'generate' }, selected))
+})
+
+test('生成失败后仍可按当前来源单独或批量生成，失效来源先处理配置', () => {
+  const items = [{ name: '查询商品', pageId: 'list', purpose: '查询商品' }]
+  const source: SourceChoice = { kind: 'table', tables: [{ sourceId: 'db', table: 'product' }] }
+  const batch: PlanningBatch = { batchId: 'batch', mode: 'generate', order: ['查询商品'],
+    entries: { 查询商品: { status: 'failed', source } } }
+  const rows = batchRows(items, [source], {}, [''], batch)
+  assert.equal(rows.get('查询商品')?.selectable, 'generate')
+  assert.equal(batchCandidates({ items, builtin: false, runiu: false, pages: [] }, [''], new Map(), rows).size, 1)
+  assert.equal(batchRows(items, [source], {}, ['表已失效'], batch).get('查询商品')?.selectable, undefined)
 })
 
 test('批量选源只补缺项，共用接口去重，保存失败时按草稿版本重试', () => {

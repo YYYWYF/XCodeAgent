@@ -71,9 +71,12 @@ class ProjectState(TypedDict, total=False):
     application_planning_interaction: dict[str, Any]
     planning_stage_handoff: dict[str, Any]
     planning_scope_id: str
+    # 需求修订会清空下游进度，单独保留已确认选型的作用域，不存储配置值。
+    technical_configuration_scope: str
     technical_planning_step: int
     technical_planning_inputs: dict[str, Any]
     technical_planning_setup_id: str
+    technical_contract_revision: dict[str, str]
     technical_planning_reached_step: int
     technical_planning_visited_step: int
     technical_planning_review_return: dict[str, Any]

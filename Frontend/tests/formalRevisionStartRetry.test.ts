@@ -51,6 +51,13 @@ const begun: WorkflowRunPayload = { runId: 'actual-run', threadId: 'technical-th
   summary: { phase: 'technical_planning_begin', status: 'running' },
   state: { phase: 'technical_planning_begin', change_id: 'change' } }
 assert.equal(technicalRevisionStageEntryReady(planSession, begun), true)
+const contractEntry = { ...begun, state: { phase: 'planning_stage_entry', application_planning_interrupt: {
+  phase: 'planning_stage_entry', gateId: 'contract-gate', clarification: {
+    technicalPlanningStep: 4, contractRevision: { pageId: 'list', name: '查询商品', feedback: '新增价格字段' }
+  }
+} } }
+assert.equal(technicalRevisionStageEntryReady(planSession, contractEntry), true)
+assert.equal(technicalRevisionStageEntryReady(planSession, { ...contractEntry, threadId: 'old-thread' }), false)
 assert.equal(technicalRevisionStageEntryReady(planSession, { ...begun, threadId: 'old-thread' }), false)
 assert.equal(technicalRevisionStageEntryReady(planSession, { ...begun, state: {}, summary: { phase: 'requirements' } }), false)
 assert.equal(technicalRevisionStageEntryReady(planSession, { ...begun, summary: { status: 'requires_user_input' },

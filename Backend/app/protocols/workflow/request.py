@@ -721,6 +721,16 @@ def workflow_run_inputs(payload: dict[str, Any], *, server_state: dict[str, Any]
             else {}
         ),
     }
+    # 仅服务端已核对的开发期契约修订可直达契约门，不开放客户端任意指定步骤。
+    if (workflow_scope == "application_planning" and explicit_resume_from == "planning_stage_entry"
+            and server_state and server_state.get("technical_contract_revision") and server_state.get("change_id")
+            and server_state.get("technical_planning_setup_id") == server_state["change_id"]
+            and not application_planning_interaction):
+        resume_from = "planning_stage_entry"
+        for key in ("planning_stage_handoff", "technical_contract_revision", "technical_planning_inputs",
+                    "technical_planning_step", "technical_planning_reached_step",
+                    "technical_planning_setup_id", "requirement_spec", "product_plan", "ui_designs", "technical_plan"):
+            resume_values[key] = server_state[key]
     if (workflow_scope in APPLICATION_PLANNING_SCOPES and resume_from in {"", "requirements"}
             and not application_planning_interaction and not clarification_answers):
         request = merge_initial_requirement_request(workspace, request, original_request)
@@ -1292,6 +1302,7 @@ def _server_resume_values(value: dict[str, Any] | None) -> dict[str, Any]:
         "pending_project_plan",
         "preview_url",
         "planning_scope_id",
+        "technical_configuration_scope",
         "product_plan",
         "product_plan_json_path",
         "product_plan_path",

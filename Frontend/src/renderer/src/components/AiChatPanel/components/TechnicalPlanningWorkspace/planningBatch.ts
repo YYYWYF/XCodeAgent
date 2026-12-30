@@ -42,7 +42,9 @@ export function batchRows(items: ApiItem[], sources: (SourceChoice | null)[], co
       !!entry.source && !entry.question && !entry.review
     // 未选来源和仅选外部类型可以自动匹配。已经失效的具体引用需先由用户修复。
     const canMatch = !source || (source.kind === 'external' && !source.operationId)
-    const canGenerate = !revision && (!entry || entry.status === 'matched') && (!issues[index] || canMatch)
+    // 失败只标记上一次执行结果，来源仍有效时可以继续单独或批量生成。
+    const canGenerate = !revision && (!entry || entry.status === 'matched' || (entry.status === 'failed' && !entry.review)) &&
+      (!issues[index] || canMatch)
     const missingSource = needsMatch(source) && (!ready || (revision && changed)) && (!entry?.review || changed)
     // 第三步仅补空缺，不能用选源请求覆盖契约队列或已绑定的资源。
     const matchable = missingSource && !['queued', 'interrupted', 'running'].includes(entry?.status ?? '')

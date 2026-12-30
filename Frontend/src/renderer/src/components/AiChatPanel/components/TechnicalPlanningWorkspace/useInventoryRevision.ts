@@ -3,16 +3,17 @@ import { requestTechnicalConfiguration, type ApiItem, type PlanningInputs } from
 import { describeImpacts, type InventoryBaseline } from './InventoryChanges'
 
 type Context = Parameters<typeof requestTechnicalConfiguration>[0]
-export type RevisionDraft = { request?: Promise<ApiItem[]>; reviewed?: boolean }
+export type InventoryAnalysis = { items: ApiItem[]; coveredContracts: string[] }
+export type RevisionDraft = { request?: Promise<InventoryAnalysis>; reviewed?: boolean; analysis?: InventoryAnalysis }
 
 /** 增量请求只传修订提示，原清单和可变更页面由后端当前确认门提供。 */
-async function analyze(context: Context, baseline: InventoryBaseline): Promise<ApiItem[]> {
+async function analyze(context: Context, baseline: InventoryBaseline): Promise<InventoryAnalysis> {
   const hints = describeImpacts(baseline, baseline.proposed ?? [])
   const feedback = hints.length ? ['以下是修订前的预计影响，仅采用符合当前已确认需求的建议。',
     ...hints.map(row => [row.title, row.after].filter(Boolean).join('：'))].join('\n').slice(0, 4000) : ''
   const result = await requestTechnicalConfiguration(context, { action: 'inventory', items: [], incremental: true, feedback })
   if (!result.items) throw new Error('未收到接口清单，请重新核对。')
-  return result.items
+  return { items: result.items, coveredContracts: result.coveredContracts ?? [] }
 }
 
 /** 同一个确认门只自动请求一次，切换步骤复用结果，不用迟到的响应覆盖后续人工编辑。 */
@@ -23,16 +24,17 @@ export function useInventoryRevision(context: Context, inputs: PlanningInputs, e
   const review = editing ? inputs.inventoryReview : undefined
   const [ready, setReady] = useState(!!cache.reviewed)
   const [failure, setFailure] = useState('')
-  const waiting = !!review && !ready
+  const waiting = !!review?.pageIds.length && !ready
   const running = waiting && !failure && !disabled
   useEffect(() => {
     if (!running) return
     let active = true
     cache.request ??= analyze(context, { items: inputs.items, pages: review!.previousPages, proposed: baseline?.proposed })
-    void cache.request.then(rows => {
+    void cache.request.then(result => {
       if (!active) return
       cache.reviewed = true
-      setItems(rows)
+      cache.analysis = result
+      setItems(result.items.map(row => ({ ...row })))
       setReady(true)
     }, cause => {
       if (active) setFailure(cause instanceof Error ? cause.message : '接口清单核对失败。')
@@ -60,5 +62,5 @@ export function useInventoryRevision(context: Context, inputs: PlanningInputs, e
     setReady(true)
   }
 
-  return { waiting, running, failure, retry, editManually }
+  return { waiting, running, failure, retry, editManually, analysis: cache.analysis }
 }

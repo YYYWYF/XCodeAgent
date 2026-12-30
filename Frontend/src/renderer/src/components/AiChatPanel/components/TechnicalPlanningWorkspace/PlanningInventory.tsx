@@ -1,10 +1,9 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { Alert, Button, Checkbox, Input, Modal, Select, Tag } from 'antd'
+import { Alert, Button, Checkbox, Input, message, Modal, Select, Tag } from 'antd'
 import { ApiOutlined, DatabaseOutlined, DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined, ReloadOutlined, RightOutlined, AppstoreOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import { requestTechnicalConfiguration, type ApiItem, type PlanningBatch, type PlanningInputs, type SourceChoice } from '../../../../service/technicalPlanningConfiguration'
 import type { WorkflowRunPayload } from '../../../../typings'
 import { PlanningContractContext } from '../ApplicationOutline/planningContractNavigation'
-import { TableReview } from './TableReview'
 import { SourceQuestion } from './ContractQuestions'
 import { ContractList } from './ContractList'
 import { BatchTaskPanel } from './BatchTaskPanel'
@@ -12,8 +11,10 @@ import { batchRows, DEFAULT_CONTRACT_VIEW, entryFor, needsMatch, sourceApprovals
 import { useInventoryRevision, type RevisionDraft } from './useInventoryRevision'
 import { useBatchGeneration } from './useBatchGeneration'
 import { usePlanningBatch } from './usePlanningBatch'
-import { describeImpacts, InventoryChanges, inventoryChanges, type InventoryBaseline, type ReviseRequirements } from './InventoryChanges'
+import { describeImpacts, InventoryChanges, inventoryChanges, InventoryResult, reusableContracts, type InventoryBaseline, type ReviseRequirements } from './InventoryChanges'
 import { InventoryDrawer } from './InventoryDrawer'
+import { ContractRequirementPrompt, savedRevisions, type SavedRevision } from './ContractRequirementPrompt'
+import type { RevisionEditor } from './ContractRevisionDrawer'
 import type { ContractGeneration, VerifiedTableDesign } from './ContractDrawer'
 import type { CatalogEntry as Resource } from './CompositionResources'
 import { kinds, PurposeEditor } from './InventoryFields'
@@ -39,6 +40,7 @@ type Props = {
   inputs: PlanningInputs
   disabled: boolean
   manualSources?: Map<string, SourceChoice>
+  takeRevisionFeedback?: (thread: string, gate: string, name: string) => string | undefined
   initialView?: ContractView
   onViewChange?: (next: ContractView) => void
   sourcesOpen?: boolean
@@ -49,7 +51,7 @@ type Props = {
 
 
 /** 以当前确认门为编辑边界。下一步只采用服务端确认的清单。 */
-export default function PlanningInventory({ step, inputs, contractActions, localDraft, applicationId, workspaceRoot, frontendOnly = false, workflow, gateId,
+export default function PlanningInventory({ step, inputs, contractActions, localDraft, applicationId, workspaceRoot, frontendOnly = false, workflow, gateId, takeRevisionFeedback,
   disabled, sourcesOpen, onOpenSources, inventoryBaseline, onReviseRequirements, onConfirmContract, onChange, manualSources, initialView, onViewChange }: Props): ReactElement {
   const [navigationLocked, setEditorBusy] = useState(false)
   // 仅用户发起生成或提交改动时记录请求。换源后原契约会失效，需随请求保留修改依据。
@@ -57,6 +59,10 @@ export default function PlanningInventory({ step, inputs, contractActions, local
   // 选源、建表和绑定会刷新编辑器，按接口保留本次修改意见。
   const contractFeedback = useRef(new Map<string, string>())
   const [runningContract, setRunningContract] = useState<string>()
+  const [requirementChanges, setRequirementChanges] = useState<SavedRevision[]>([])
+  // 对话归属清单，避免生成结果、草稿版本和保存状态切换时随详情一起卸载。
+  const [revisionEditor, setRevisionEditor] = useState<RevisionEditor>()
+  const [revisionError, setRevisionError] = useState('')
   const [failedContracts, setFailedContracts] = useState(() => new Set<string>())
   const editorBusy = navigationLocked || !!runningContract
 
@@ -138,6 +144,8 @@ export default function PlanningInventory({ step, inputs, contractActions, local
   const [loading, setLoading] = useState(needCatalog && !!items.length)
   const context = { applicationId, workflow, workspaceRoot }
   const revision = useInventoryRevision(context, inputs, editing, disabled, inventoryBaseline, localDraft, setItems)
+  const reuseContracts = useMemo(() => reusableContracts(inputs, items, revision.analysis),
+    [inputs, items, revision.analysis])
   /** 从已读取的队列或已完成绑定的推荐结果回填来源。 */
   function applyMatches(snapshot: PlanningBatch, names: string[], initial = false): void {
     // 恢复或更新当前批次涉及的行，其余接口保留用户尚未提交的选择。
@@ -178,7 +186,7 @@ export default function PlanningInventory({ step, inputs, contractActions, local
       return entry?.replaceSource && entry.source && !manualSources?.has(name) ? entry.source : ref
     }))
   },
-    selections => submitContracts({ selections, usage }, selections.map(row => row.target)), 'generate', openTask, undefined, runningContract)
+    (selections, snapshot) => submitContracts({ selections, usage }, selections.map(row => row.target), snapshot), 'generate', openTask, undefined, runningContract)
   const batch = selecting ? matches : contracts
   // 首条来源回填后当前行可能切到契约视图，页头仍需跟踪正在执行的整批任务。
   const matchingBatch = matches.work === 'match' || matches.work === 'retry' || !!matches.running
@@ -196,16 +204,29 @@ export default function PlanningInventory({ step, inputs, contractActions, local
   }, [contracts.batch, contracts.saveRetries, editing, reportQuestions, workflow.threadId])
 
   /** 工作流成功后只清理本次提交的接口，失败时保留编辑内容和勾选。 */
-  async function submitContracts(value: Record<string, unknown>, targets: string[]): Promise<void> {
+  async function submitContracts(value: Record<string, unknown>, targets: string[], snapshot: PlanningBatch | undefined = contracts.batch): Promise<void> {
     setError('')
     try {
       await onConfirmContract(value)
     } catch (cause) {
+      // 保存失败时只能重试当前草稿，不能从旧编辑器再次生成。
+      setRevisionEditor(undefined)
       setError(cause instanceof Error ? cause.message : '契约未能保存，请重试。')
       throw cause
     }
     const names = new Set(targets)
     const discarded = 'discardContract' in value
+    // 只在本次保存成功后询问，刷新进度、首次生成和放弃契约均不触发。
+    if (!discarded && snapshot) {
+      const changes = savedRevisions(inputs, snapshot, targets)
+      if (changes.length) setRequirementChanges(changes)
+      else {
+        if (targets.some(name => inputs.contracts?.[name] && entryFor(snapshot, name)?.status === 'ready')) {
+          message.success('API 契约已修改完成，已保存。')
+        }
+        setRevisionEditor(current => current && names.has(current.name) ? undefined : current)
+      }
+    }
     contracts.settleContracts(names, discarded)
     if (!discarded) matches.settleContracts(names, true)
     for (const name of names) {
@@ -323,16 +344,19 @@ export default function PlanningInventory({ step, inputs, contractActions, local
     busy: disabled || generating || editorBusy || loading || !!sourcesOpen, bind, openTask, onError: setError
   })
   const sequence = batchGeneration.sequence
-  const locked = disabled || revision.waiting || generating || matches.locked || contracts.locked || !!runningContract || !!sequence
-  const processing = revision.running || batchGeneration.preparing || generating || editorBusy || !!matches.work || !!contracts.work || !!matches.running || !!contracts.running
-  const invalid = revision.waiting || (!editing && (confirmed.size !== total || (step === 3 && total > 0))) ||
+  const busy = disabled || revision.waiting || generating || matches.locked || contracts.locked || !!runningContract || !!sequence
+  const dialogOpen = !!revisionEditor || !!requirementChanges.length
+  const locked = busy || dialogOpen
+  const processing = dialogOpen || revision.running || batchGeneration.preparing || generating || editorBusy || !!matches.work || !!contracts.work || !!matches.running || !!contracts.running
+  const invalid = dialogOpen || revision.waiting || (!editing && (confirmed.size !== total || (step === 3 && total > 0))) ||
     batchGeneration.preparing || matches.locked || contracts.locked || editorBusy || !!missing || generating || loading || sourcesOpen ||
     (!editing && inputs.runiu && (!usage.trim() || (step === 4 && usage.trim() !== inputs.usage))) ||
     (editing && !items.length && !noApi)
   useEffect(() => {
-    onChange({ gateId, step, processing, progress: confirmed.size + ' / ' + total, value: invalid ? undefined : editing ? { items }
+    onChange({ gateId, step, processing, progress: confirmed.size + ' / ' + total, value: invalid ? undefined : editing
+      ? { items, ...(reuseContracts.length ? { reuseContracts } : {}) }
       : step === 3 ? { sources: [], usage } : {} })
-  }, [gateId, step, items, editing, usage, invalid, processing, confirmed.size, total, onChange])
+  }, [gateId, step, items, editing, usage, invalid, processing, confirmed.size, total, onChange, reuseContracts])
 
   /** 自动采用推荐或保存手动选择。只提交本次接口，按精确版本核对推荐来源。 */
   async function bind(targets: string[], recommended?: PlanningBatch): Promise<boolean> {
@@ -483,9 +507,21 @@ export default function PlanningInventory({ step, inputs, contractActions, local
   }
 
   return <section className={'planning-inventory ' + (editing ? 'pi-editor' : focus ? 'pi-choices' : 'pi-choices pi-table-view')}>
+    {dialogOpen && <ContractRequirementPrompt split={!!contractActions} changes={requirementChanges} inputs={inputs}
+      editor={revisionEditor} pending={!!runningContract || generating} disabled={busy || loading || !!sourcesOpen}
+      failure={revisionError} onChange={text => {
+        revisionEditor?.onChange(text)
+        setRevisionEditor(current => current && { ...current, feedback: text })
+      }}
+      onRevise={busy ? undefined : onReviseRequirements} onClose={() => {
+        setRequirementChanges([])
+        setRevisionEditor(undefined)
+        setRevisionError('')
+      }} />}
     <div className="pi-tools">
       {!editing ? <strong className="pi-contract-title">{focus ? <><AppstoreOutlined />API 契约设计</> : <><span aria-hidden="true">{'{ }'}</span>API 契约清单</>}</strong>
-        : <strong>页面与应用 API</strong>}
+        : <strong>{baseline ? '修订 API 契约清单' : '页面与应用 API'}</strong>}
+      {baseline && <Tag role="status">{revision.running || generating ? '正在修订' : revision.failure ? '核对失败' : revision.waiting ? '等待核对' : '修订待确认'}</Tag>}
       {(editing || !total) && <span>{`${inputs.pages.length} 个页面 · ${total} 个接口`}</span>}
       {editing && !!items.length && <Button icon={<EditOutlined />} disabled={locked || !!missing}
         onClick={() => { setError(''); setFeedback('') }}>AI 修改清单</Button>}
@@ -512,12 +548,21 @@ export default function PlanningInventory({ step, inputs, contractActions, local
           rows={sequence ? new Map([...sourceRows, ...contractRows]) : showMatchQueue ? sourceRows : contractRows}
           confirmed={confirmed} open={tasksOpen}
           disabled={disabled || editorBusy || !!sourcesOpen || loading}
-          onOpenChange={setTasksOpen} onPick={openTask} />
+          onOpenChange={setTasksOpen} onPick={name => {
+            // 任务问题继续在对话中处理，普通结果使用与接口名称相同的产物入口。
+            const item = items.find(row => row.name === name)
+            if (!navigation || !item || entryFor(contracts.batch, name)?.status === 'question' ||
+              entryFor(matches.batch, name)?.status === 'question') return openTask(name)
+            setTasksOpen(false)
+            setPanelOpen(false)
+            navigation.open({ name, pageId: item.pageId })
+          }} />
       </div>}
       {!editing && <span className="pct-count" role="status" aria-label="契约完成进度">
         {confirmed.size} / {total} 已完成
       </span>}
     </div>
+    {!editing && !focus && inputs.inventoryChanges && <InventoryResult changes={inputs.inventoryChanges} />}
     {!editing && (matches.error || contracts.error) && <Alert type="error" showIcon message={matches.error || contracts.error} />}
     {selecting && !loading && registration && registration !== 'REGISTERED' && (
       <Alert showIcon type="warning" message="模拟数据库绑定异常，请返回第一步核对技术配置。" />
@@ -528,14 +573,13 @@ export default function PlanningInventory({ step, inputs, contractActions, local
     {contracting && !loading && status[activeIndex] && <Alert type="warning" message="当前来源失效，请在契约配置中更新数据来源。"
       action={<Button onClick={() => setReload(reload + 1)}>刷新</Button>} />}
     {error && feedback === undefined && <Alert type="error" message={error} />}
-    {revision.running && <Alert type="info" showIcon message="正在按最新需求核对接口清单，保留未受影响的接口…" />}
+    {revision.running && <Alert type="info" showIcon message="正在根据最新需求修订 API 契约清单，保留未受影响的接口…" />}
     {revision.failure && <Alert type="error" showIcon message={revision.failure} action={<>
       <Button disabled={disabled} onClick={revision.retry}>重新核对</Button>
       <Button type="link" disabled={disabled} onClick={revision.editManually}>手动核对</Button>
     </>} />}
     {baseline && !revision.waiting && <>
-      <Alert type="info" showIcon message="请核对接口变更。确认清单后，仅受影响的契约需要重新生成。"
-        description={review?.affected.length ? '业务依据已变更：' + review.affected.join('、') : undefined} />
+      <Alert type="info" showIcon message="请确认本次清单修订。未变更或已满足新需求的接口将沿用已保存的契约。" />
       <InventoryChanges baseline={{ items: baseline.items, pages: [...baseline.pages, ...inputs.pages] }}
         changes={inventoryChanges(baseline.items, items)} />
     </>}
@@ -618,6 +662,10 @@ export default function PlanningInventory({ step, inputs, contractActions, local
               onClick={() => void bind(bindable)}>保存可用来源（{bindable.length}）</Button>}
           </div>}
           <InventoryDrawer
+          onOpenRevision={editor => {
+            setRevisionError('')
+            setRevisionEditor(editor)
+          }}
           onReviseRequirements={onReviseRequirements}
           verifiedDesign={replacing ? verifiedDesigns[item.name] : undefined}
           beforeReplace={replacing ? async () => {
@@ -635,6 +683,7 @@ export default function PlanningInventory({ step, inputs, contractActions, local
           onCancelQuestion={() => cancelQuestion(index)}
           onContractResult={result => {
             const entry = entryFor(result, item.name)
+            if (entry?.status === 'question') setRevisionEditor(undefined)
             if (focus) {
               setGeneratedQuestionId(entry?.status === 'question' ? entry.questionId : undefined)
               return
@@ -662,6 +711,8 @@ export default function PlanningInventory({ step, inputs, contractActions, local
           }) : undefined}
           generationBlocked={!!status[index] || !!(inputs.runiu && !usage.trim())}
           initialFeedback={contractFeedback.current.get(item.name)}
+          takeRevisionFeedback={focus?.name === item.name && takeRevisionFeedback
+            ? () => takeRevisionFeedback(workflow.threadId, gateId, item.name) : undefined}
           onFeedbackChange={text => {
             if (text) contractFeedback.current.set(item.name, text)
             else contractFeedback.current.delete(item.name)
@@ -678,10 +729,10 @@ export default function PlanningInventory({ step, inputs, contractActions, local
             : editingContract === item.name && !row?.entry?.revision)}
           onCancelConfiguration={!readOnly && (rebinding || Object.prototype.hasOwnProperty.call(inputs.contracts || {}, item.name))
             ? () => cancelContractEdit(index) : undefined}
-          disabled={locked || !!sourcesOpen || loading}
+          disabled={busy || (dialogOpen && generateOnce.current?.name !== item.name) || !!sourcesOpen || loading}
           onBusyChange={setEditorBusy} onGenerationChange={(name, state, message) => {
             updateGeneration(name, state)
-            if (!focus && !panelOpen && message) setError(message)
+            setRevisionError(message ?? '')
           }}
           batch={contracts} row={row} issue={status[index]} usage={usage}
           taskAction={(inProgress || queued) && <Button type="primary" onClick={() => setTasksOpen(true)}>
@@ -743,8 +794,6 @@ export default function PlanningInventory({ step, inputs, contractActions, local
     </details>
     })}
     {!editing && <>
-      {!!inputs.tablePlans?.length && <TableReview plans={inputs.tablePlans} inputs={inputs}
-        context={selecting ? { applicationId, workflow, workspaceRoot } : undefined} />}
       {inputs.runiu && <label className="pi-usage">孺牛审批用途（必填）
         <Input disabled={locked || (!selecting && editingContract !== active?.name)} placeholder="请填写审批的使用位置和用途"
           maxLength={1000} value={usage} onChange={e => setUsage(e.target.value)} />

@@ -104,7 +104,7 @@ export default function DevelopmentArtifactsPanel({
     apiDesignRefreshKey, outlineRevision, outlineExecution, outlineFailure
   })
   const frontendOnly = Boolean(outlineProps.frontendOnly)
-  const navigation = usePlanningContracts(planningWorkflow, outlineProps.selectedDocumentKey === 'technical-plan')
+  const navigation = usePlanningContracts(planningWorkflow, outlineProps.selectedDocumentKey === 'technical-plan', workspaceRoot)
   const selectedPage = outlineProps.pages.find((page) => page.pageId === outlineProps.selectedPageId)
   const endpointContract = apiTarget ? outlineProps.apiContracts.find((contract) =>
     contract.endpoints.some((endpoint) => (endpoint.apiContractId || contract.id) === apiTarget.apiContractId &&

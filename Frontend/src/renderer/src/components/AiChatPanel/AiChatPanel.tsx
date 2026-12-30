@@ -1043,9 +1043,11 @@ export default function AiChatPanel({
   const formalRevisionSessionIdentitiesRef = useRef<Record<string, SessionIdentity>>({})
   const formalRevisionSourcePhasesRef = useRef<Record<string, WorkbenchPhase>>({})
   const [pendingTechnicalRevisionEntry, setPendingTechnicalRevisionEntry] = useState<SessionIdentity>()
+  const contractRevisionEntry = useRef<{ thread: string; gate: string; name: string; feedback: string }>()
   // 应用或工作区变化后，不再替上一处工作区执行延迟跳转。
   useEffect(() => {
     setPendingTechnicalRevisionEntry(undefined)
+    contractRevisionEntry.current = undefined
   }, [application.id, application.workspaceRoot])
   // 同一修订完成通知只刷新界面一次，不关联原开发会话。
   const completedRevisionsRef = useRef(new Set<string>())
@@ -1749,6 +1751,7 @@ export default function AiChatPanel({
   const planningComposerDraftRef = useRef({ key: draftKey, value: draft })
   planningComposerDraftRef.current = { key: draftKey, value: draft }
   const [planningEntry, setPlanningEntry] = useState<{ workspace?: string; key: string }>()
+  const enteringPlanningStage = Boolean(planningEntry && planningEntry.workspace === application.workspaceRoot)
   const runningDevelopmentExecution = runningDevelopmentSession(sessionExecutions, application)
   const planningAccess = planningStageAccess({
     phase: activeWorkbenchPhase,
@@ -1761,7 +1764,7 @@ export default function AiChatPanel({
     sessionThreadId: activeSession?.threadId,
     sessionEntryKey: activeSession?.entryKey,
     pendingStageEntryTransferred: pendingPlanningStageEntry,
-    enteringStage: Boolean(planningEntry && planningEntry.workspace === application.workspaceRoot)
+    enteringStage: enteringPlanningStage
   })
   const planningHistoryOnly = planningAccess.historyOnly
   const developmentPlanningBlock = activeWorkbenchPhase === 'development'
@@ -2196,6 +2199,12 @@ export default function AiChatPanel({
     if (!pendingTechnicalRevisionEntry || !technicalRevisionStageEntryReady(
       pendingTechnicalRevisionEntry, planningState?.workflow
     )) return
+    // 只授权当前交接自动发送一次；恢复历史确认门时不能重新请求模型。
+    const gate = technicalPlanningGate(planningState?.workflow)
+    contractRevisionEntry.current = gate?.contractRevision ? {
+      thread: pendingTechnicalRevisionEntry.threadId, gate: gate.gateId,
+      name: gate.contractRevision.name, feedback: gate.contractRevision.feedback
+    } : undefined
     setPendingTechnicalRevisionEntry(undefined)
     switchPhase('planning', 'auto')
   }, [pendingTechnicalRevisionEntry, planningState?.workflow, switchPhase])
@@ -6146,8 +6155,15 @@ export default function AiChatPanel({
               documentsOnly={isTechnicalPlanningPhase}
               hideEntityGroup={workspaceOnLeft}
               frontendOnly={application.engineering?.type === 'frontend'}
-              planningWorkflow={isTechnicalPlanningPhase ? currentPlanningWorkflow : undefined}
+              planningWorkflow={isTechnicalPlanningPhase && !enteringPlanningStage ? currentPlanningWorkflow : undefined}
               technicalPlanning={isTechnicalPlanningPhase && workspaceRoot ? <TechnicalPlanningWorkspace
+                enteringStage={enteringPlanningStage}
+                takeRevisionFeedback={(thread, gate, name) => {
+                  const entry = contractRevisionEntry.current
+                  if (!entry || entry.thread !== thread || entry.gate !== gate || entry.name !== name) return
+                  contractRevisionEntry.current = undefined
+                  return entry.feedback
+                }}
                 inventoryBaseline={contractInventoryRef.current?.root === workspaceRoot && contractInventoryRef.current.scope === iterationToken &&
                   contractInventoryRef.current.from !== currentPlanningWorkflow?.threadId
                   ? contractInventoryRef.current.baseline : undefined}

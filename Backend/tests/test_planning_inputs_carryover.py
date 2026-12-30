@@ -155,6 +155,44 @@ class PlanningInputsCarryoverTests(TestCase):
         repo.save(config)
         return root, config
 
+    def test_requirement_revision_resumes_inventory_in_confirmed_scope(self):
+        """新线程复用本轮选型并重新核对页面，首次进入和其他作用域仍需选型。"""
+        from app.graph.application_planning_interrupts import application_planning_review_payload, resume_application_planning_review
+
+        root, _ = self._init_workspace(frontend_only=True)
+        state = {
+            "workspace": str(root), "planning_scope_id": "scope-a", "active_thread_id": "revision",
+            "ui_designs": {"confirmation_status": "confirmed"},
+            "product_plan": {"pages": [{"pageId": "products", "name": "商品列表"}]},
+        }
+
+        def enter():
+            """通过计划入口的原生确认门读取重新入场步骤。"""
+            payload = application_planning_review_payload(state, "planning_stage_entry")
+            submission = {key: payload[key] for key in ("gateId", "artifact", "artifactRevision")}
+            with patch("app.graph.application_planning_interrupts.interrupt", return_value={**submission, "action": "enter_planning"}), \
+                 patch("app.services.document_review_assets.require_current_document_review"):
+                return resume_application_planning_review(state, "planning_stage_entry").update
+
+        self.assertEqual(enter()["technical_planning_step"], 1)
+        state["technical_configuration_scope"] = "scope-a"
+        resumed = enter()
+        self.assertEqual(resumed["technical_planning_step"], 2)
+        self.assertEqual(resumed["technical_planning_reached_step"], 2)
+        self.assertTrue(resumed["technical_planning_inputs"]["frontendOnly"])
+        # 已确认清单本身也能证明选型已完成，修订新增页面仍需人工核对。
+        commit_planning_confirmation(
+            {**state, "technical_planning_inputs": resumed["technical_planning_inputs"]},
+            {"step": 2, "items": []},
+        )
+        state.pop("technical_configuration_scope")
+        state["product_plan"]["pages"].append({"pageId": "details", "name": "商品详情"})
+        revised = enter()
+        self.assertEqual(revised["technical_planning_step"], 2)
+        self.assertIn("details", revised["technical_planning_inputs"]["inventoryReview"]["pageIds"])
+        state["planning_scope_id"] = "scope-b"
+        self.assertEqual(enter()["technical_planning_step"], 1)
+
     def test_frontend_only_secondary_modification_preserves_external_source_and_contract(self) -> None:
         """纯前端模式开发后二次修改新增接口，既有接口完整保留原外部 API 与已确认契约。"""
         root, _ = self._init_workspace(frontend_only=True)

@@ -236,19 +236,21 @@ def technical_planning_configuration_stream(*, graph: Any, payload: dict, raw: A
             if request.action == "inventory":
                 from app.agents.main.planning_sources import suggest_inventory
 
+                covered: list[str] = []
                 items = await asyncio.to_thread(
                     suggest_inventory,
                     state,
                     request.items,
                     request.feedback,
                     incremental=request.incremental,
+                    covered_contracts=covered,
                     login_enabled=bool(config["auth"]["enable"]),
                     authorization_enabled=(
                         (config.get("engineering") or {}).get("type") != "frontend"
                         and bool((config.get("authorization") or {}).get("enabled"))
                     ),
                 )
-                return AgUiActionResult(data={"items": items, "configRevision": config["configRevision"]},
+                return AgUiActionResult(data={"items": items, "coveredContracts": covered, "configRevision": config["configRevision"]},
                                         message="清单建议已生成，请核对后确认。")
             if request.action == "save":
                 if request.values is None or request.configRevision != config["configRevision"]:

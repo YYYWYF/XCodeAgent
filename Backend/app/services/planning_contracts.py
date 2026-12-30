@@ -159,13 +159,17 @@ def _check_application_paths(group: dict, markdown: str) -> None:
         raise PlanLineError("分组路径前缀和接口完整路径必须以 /api 开头且不能重复，请保留业务路径。", *lines)
 
 
+class MultipleEndpointsError(ValueError):
+    """单接口生成稿混入其他接口，参数和类型也可能跨接口混用。"""
+
+
 def parse_contract_markdown(
     markdown: str, name: str, login: bool,
     *, requires_login: bool = False, expected_external: dict | None = None, runiu_generation: bool = False,
     runiu_page_slug: str = "", existing_groups: tuple | list = (),
 ) -> dict:
     """用同一套规则编译生成预览和待确认的契约正文。"""
-    from app.workspace.technical_plan_source import _contracts, render_single_contract, Tables
+    from app.workspace.technical_plan_source import _contracts, render_single_contract, SINGLE_ENDPOINT_COLUMNS, Tables
 
     doc = Tables(markdown, prefix="# 技术规划\n\n")
     groups = _contracts(doc, standalone=True, requires_login=requires_login)
@@ -176,12 +180,24 @@ def parse_contract_markdown(
     if len(groups) != 1:
         raise ValueError("请只生成当前接口的一个分组。")
     group = groups[0]
-    if runiu_generation and len(group["endpoints"]) == 1:
+    count = len(group["endpoints"])
+    if count > 1:
+        raise MultipleEndpointsError(
+            f"生成稿包含 {count} 个接口。请根据原始输入重新输出「{name}」的完整单接口契约。"
+            "排除其他接口、它们的参数及当前接口未引用的类型。逐项对照上一版，保留用户未要求删除的字段。"
+        )
+    if not count:
+        raise TableIssue(
+            f"「{name}」的接口定义表有 {count} 条记录，应仅包含「{name}」一条。"
+            "请保留当前接口的标识、方法和路径，不要复制同组其他接口或同时列出修改前后两个版本。",
+            "接口 " + group["id"], columns=SINGLE_ENDPOINT_COLUMNS,
+        )
+    if runiu_generation:
         _set_runiu_route(group, runiu_page_slug, existing_groups)
         _set_runiu_response(group)
         markdown = render_single_contract(group)
     # 纯前端直连沿用上游原始路径；孺牛先生成平台指定的 /api/runiu 路由。
-    if expected_external is None and len(group["endpoints"]) == 1:
+    if expected_external is None:
         _check_application_paths(group, markdown)
     record = {"group": validate_group(group, name, login, expected_external=expected_external), "markdown": markdown}
     return record
@@ -349,7 +365,7 @@ def preview(state: dict, request, config: dict) -> dict:
     """按当前接口场景生成可审阅的结构化契约，问题和草稿均不写入线程。"""
     from app.agents.main.planning_contract_feasibility import Feasible, analyze_feasibility
     from app.agents.main.planning_contract_prompt import contract_prompt, contract_repair_context
-    from app.agents.main.planning_output_repair import generate_checked
+    from app.agents.main.planning_output_repair import generate_checked, repair_markdown
     from app.agents.main.technical_plan_markdown_fields import unwrap_markdown
 
     from app.workspace.planning_input_documents import planning_capabilities
@@ -376,30 +392,43 @@ def preview(state: dict, request, config: dict) -> dict:
     review_stamp = sha256(json.dumps([stamp, requirements, original], sort_keys=True).encode()).hexdigest()
     review = state.get("contract_review")
     history, inferred = "", set()
-    if review and request.decisions is not None:
+    # 批次已核对正式版本。表结构变化时，补充说明也要用新列重新分析，不能套用旧问题的回答。
+    conflict = review.problems.conflict if review else None
+    decision = request.decisions
+    retry_source = bool(conflict and decision and conflict.kind in {"source", "revision_source"} and (
+        decision.mode == "supplement" or
+        (review.stamp != review_stamp and decision.mode == "explain" and decision.note.strip())
+    ))
+    if retry_source:
+        feedback = review.feedback or conflict.change or ""
+        if decision.mode == "explain":
+            history = "本次补充的数据来源说明：" + decision.note.strip()
+    elif review and request.decisions is not None:
         if review.stamp != review_stamp:
             raise ValueError("需求或来源结构已变化，请重新分析后回答。")
         history, inferred = review.resolve(request.decisions, frontend_only)
+        feedback = request.decisions.note if review.problems.conflict else review.feedback
     elif review and review.stamp == review_stamp:
         raise ValueError("来源结构未变化，请先处理当前问题再生成契约。")
-    feedback = request.feedback
-    if review and request.decisions is not None:
-        feedback = request.decisions.note if review.problems.conflict else review.feedback
+    else:
+        feedback = request.feedback
     expected_external = expected_external_spec(resources, source, frontend_only=frontend_only)
     login = bool(config["auth"]["enable"])
     requires_login = confirmed_login(items, login)
     authorization_enabled = (not frontend_only) and bool((config.get("authorization") or {}).get("enabled"))
     others = {n: c for n, c in data.get("contracts", {}).items() if n != request.target}
     existing_groups = merge_groups(others)
+    # 单接口修订只向模型提供当前契约，其他契约留在服务端校验路由、标识和类型冲突。
+    previous = original.get("group") or request.previous
     purposes = {item["name"]: item.get("purpose", "") for item in data["items"]}
-    directory = [{"id": g["id"], "name": g["name"], "base_path": g["base_path"],
+    directory = [] if previous else [{"id": g["id"], "name": g["name"], "base_path": g["base_path"],
                   "schemas": g["schemas"],
                   "routes": [[e["id"], e["method"], e["path"], e["name"], purposes.get(e["name"]) or e.get("summary", "")]
                              for e in g["endpoints"]]}
                  for g in existing_groups]
     context = {
         "target": request.target, "kind": source["kind"], "items": items,
-        "pages": data.get("pages", []), "inventory": data["items"],
+        "pages": data.get("pages", []), "inventory": items if previous else data["items"],
         "resources": composition_resources(resources), "directory": directory, "feedback": feedback,
         "history": history, "inferred": inferred,
         "requiresLogin": requires_login,
@@ -410,12 +439,12 @@ def preview(state: dict, request, config: dict) -> dict:
     # 未选资源的纯计算或后续补充依赖场景，仍可按需求确定接口字段。
     requirements_only = source["kind"] == "compose" and not (source["tables"] or source["operations"])
     if requirements_only:
-        context.update(requirementsOnly=True, relatedFields=related_fields(data, items))
+        context.update(requirementsOnly=True, relatedFields="" if previous else related_fields(data, items))
     if source["kind"] == "table":
         selected = {(t["sourceId"], t["table"]) for t in source["tables"]}
         context["tableDesigns"] = [{"table": p["table"], "description": p["description"]}
                                    for p in data.get("tablePlans", []) if (p["sourceId"], p["table"]) in selected]
-    if previous := original.get("group") or request.previous:
+    if previous:
         context["previous"] = {k: v for k, v in previous.items() if k != "entity_ids"}
     if frontend_only and expected_external is None:
         raise ValueError("所选外部 API 缺少方法或路径，请补充接口定义。")
@@ -452,7 +481,7 @@ def preview(state: dict, request, config: dict) -> dict:
                   "本接口调用已登记的孺牛流程。为每个已登记请求字段定义唯一应用入参，"
                   "应用字段用与原字段同义的小驼峰，使用字段描述及需求确定类型。"
                   "应用接口使用 POST 和固定前缀 /api/runiu。按使用页面名称翻译为英文小写短横线路径段，"
-                  "例如「应用上线」使用 /api/runiu/app-online。先查看已有 API 契约的路径、名称及用途，"
+                  "例如「应用上线」使用 /api/runiu/app-online。首次生成时参考目录中的路径、名称及用途，"
                   "已有路径表达相近业务时直接给出同一个基础路径，例如 /api/runiu/submit-homework，"
                   "无论该接口是否为孺牛。由平台确定性追加 /new 直至路径可用。"
                   "不要沿用上一版不符合当前规则的路径，也不要复制孺牛来源路径 /。"
@@ -464,9 +493,13 @@ def preview(state: dict, request, config: dict) -> dict:
 
     def check(raw: str, retry: bool) -> dict:
         """只重新编译本接口，沿用同一批已确认来源、授权和其他接口。"""
-        raw = raw.strip()
+        body = unwrap_markdown(raw.strip())[0].strip()
+        # 业务增量只随本轮草稿传给界面，不进入正式契约正文和结构化索引。
+        impact = re.search(r"(?m)^<!--\s*需求增量：[ \t]*([^\r\n]+?)\s*-->\s*\Z", body)
+        if impact:
+            body = body[:impact.start()].rstrip()
         record = parse_contract_markdown(
-            unwrap_markdown(raw)[0], request.target, login,
+            body, request.target, login,
             requires_login=requires_login, expected_external=expected_external, runiu_generation=bool(runiu),
             runiu_page_slug=page_slug, existing_groups=existing_groups,
         )
@@ -501,9 +534,18 @@ def preview(state: dict, request, config: dict) -> dict:
         if changes:
             record["proposal"] = request.proposal
             record["changes"] = changes
-        return {"contract": record, "source": source}
+        result = {"contract": record, "source": source}
+        if previous and impact:
+            result["requirementAddition"] = impact.group(1).strip()[:1000]
+        return result
 
-    return generate_checked(prompt, check,
+    def repair(raw, error, facts, invoke):
+        """混入多个接口时单独改接口表会留下悬空参数，使用原有的一次纠错额度重发完整契约。"""
+        if isinstance(error, MultipleEndpointsError):
+            return None
+        return repair_markdown(raw, error, facts, invoke)
+
+    return generate_checked(prompt, check, repair=repair,
                             context=lambda raw: contract_repair_context(context, raw, frontend_only=frontend_only))
 
 

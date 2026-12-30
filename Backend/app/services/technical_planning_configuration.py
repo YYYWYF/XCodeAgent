@@ -344,6 +344,8 @@ def validate_step_confirmation(state: dict[str, Any], step: int, answers: dict[s
         raise ValueError("请从技术规划产物页确认当前步骤。")
     expected_fields = {1: {"step", "configurationChanged"}, 2: {"step", "items"},
                        3: {"step", "sources", "usage"}, 4: {"step"}}[step]
+    if step == 2 and "reuseContracts" in confirmation:
+        expected_fields.add("reuseContracts")
     if step == 3 and "targets" in confirmation:
         expected_fields.add("targets")
     if step == 3 and "tableDesigns" in confirmation:

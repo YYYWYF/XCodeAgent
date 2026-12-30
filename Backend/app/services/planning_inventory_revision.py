@@ -105,17 +105,78 @@ def prepare_inventory_review(state: dict, data: dict) -> None:
     }
 
 
-def changed_contracts(data: dict, rows: list[dict], basis: dict) -> set[str]:
+def changed_contracts(data: dict, rows: list[dict], names: set[str]) -> set[str]:
     """确认后按接口和全部页面引用核对，忽略清单行的排列顺序。"""
-    previous = (data.get("inventoryBasis") or {}).get("contracts", {})
 
     def references(items: list[dict], name: str) -> dict:
         """逐页比较实际用途、访问要求、调用时机和绑定动作。"""
         return {item["pageId"]: item for item in items if item["name"] == name}
 
-    return {name for name in data.get("contracts", {})
-            if references(data["items"], name) != references(rows, name)
-            or previous.get(name) != basis["contracts"].get(name)}
+    return {name for name in names if references(data["items"], name) != references(rows, name)}
+
+
+class ContractReuse(InputModel):
+    """增量核对后可沿用的契约候选。"""
+
+    reuseContracts: list[str] = Field(max_length=160)
+
+
+def review_inventory_changes(data: dict, rows: list[dict], basis: dict, confirmation: dict,
+                             workspace: str) -> set[str]:
+    """按接口汇总清单差异，自动核验候选契约的调用关系和真实来源。"""
+    old = {item["name"] for item in data["items"]}
+    new = set(basis["contracts"])
+    # 未生成契约的接口也参与清单比较，但只有已保存的契约需要判断是否失效。
+    updated = changed_contracts(data, rows, old & new)
+    saved = set(data.get("contracts", {}))
+    previous_basis = (data.get("inventoryBasis") or {}).get("contracts", {})
+    changed = updated | {name for name in saved & new
+                         if previous_basis.get(name) != basis["contracts"][name]}
+    invalidated = (saved - new) | (saved & changed)
+    reuse = set(ContractReuse(reuseContracts=confirmation.get("reuseContracts", [])).reuseContracts)
+    if not data.get("inventoryReview") and reuse:
+        raise ValueError("清单核对已过期，请刷新后确认。")
+
+    def references(items: list[dict], name: str) -> dict:
+        """用途可以随需求回写更新，页面、权限和调用配置必须保持一致。"""
+        return {item["pageId"]: {k: v for k, v in item.items() if k != "purpose"}
+                for item in items if item["name"] == name}
+
+    reuse = {name for name in reuse & saved & changed
+             if references(data["items"], name) == references(rows, name)}
+    if reuse:
+        from app.services.planning_contracts import fingerprint, scope
+
+        # 先用旧清单和实时来源还原原指纹，不能用新版业务摘要掩盖来源结构变化。
+        sources = {item["name"]: ref for item, ref in zip(data["items"], data["sources"], strict=True)}
+        records = dict(data["contracts"])
+        for name in sorted(reuse):
+            source = sources[name]
+            if not source:
+                reuse.remove(name)
+                continue
+            try:
+                _, resources, previous = scope(data, name, source, workspace, frontend_only=bool(data.get("frontendOnly")))
+            except ValueError:
+                # 来源失效的接口单独回到待更新，不阻塞其他接口的清单确认。
+                reuse.remove(name)
+                continue
+            if records[name]["fingerprint"] != previous:
+                reuse.remove(name)
+                continue
+            items = [row for row in rows if row["name"] == name]
+            stamp = fingerprint(items, source, resources, basis=basis["contracts"][name])
+            records[name] = {**records[name], "fingerprint": stamp}
+        data["contracts"] = records
+    # 只刷新了同页业务摘要，接口本身没有变化，不计入已变更。
+    changed -= reuse - updated
+    if data.get("inventoryReview") or (data.get("inventoryBasis") and (changed or old != new)):
+        data["inventoryChanges"] = {
+            "added": sorted(new - old), "removed": sorted(old - new),
+            "changed": sorted(changed), "unchanged": sorted((old & new) - changed),
+            "reused": sorted(reuse & changed),
+        }
+    return invalidated - reuse
 
 
 class RemovedReference(InputModel):

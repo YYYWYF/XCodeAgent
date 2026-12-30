@@ -72,13 +72,11 @@ export type ContractReview = {
   feedback: string
   problems: {
     conflict?: {
-      kind: 'source' | 'request'
       question: string
-      requirement: string
       evidence: string
       proposal: string
       impacts: InventoryImpact[]
-    } | null
+    } & ({ kind: 'source' | 'request'; requirement: string } | { kind: 'revision_source'; change: string }) | null
     gaps: Array<{ requirement: string; reason: string; suggestion: string; fields: string[] }>
     questions: Array<{ question: string; evidence: string; options: string[]; multiple: boolean }>
   }
@@ -98,6 +96,7 @@ export type PlanningBatchEntry = {
   status: 'queued' | 'running' | 'interrupted' | 'matched' | 'ready' | 'question' | 'failed'
   source?: SourceChoice | null
   contract?: PlanningContract
+  requirementAddition?: string
   question?: string
   error?: string
   draftId?: string
@@ -120,6 +119,7 @@ type PlanningBatchRequest =
   | { action: 'processBatchItem'; batchId: string; target: string; current: PlanningBatch }
   | ({ action: 'retryBatchItem'; mode?: PlanningBatch['mode']; feedback: string } & PlanningBatchTarget)
 export type PlanningInputs = {
+  inventoryChanges?: { added: string[]; removed: string[]; changed: string[]; unchanged: string[]; reused: string[] }
   inventoryReview?: { pageIds: string[]; previousPages: PlanningInputs['pages']; affected: string[] }
   pendingUpdates?: string[]
   tablePlans?: TablePlan[]
@@ -150,6 +150,7 @@ export type TechnicalPlanningConfiguration = {
   tableRelations?: TableRelation[]
   batch?: PlanningBatch
   items?: ApiItem[]
+  coveredContracts?: string[]
   source?: SourceChoice
   changes?: TablePlan[]
   statuses?: string[]
@@ -213,19 +214,22 @@ export function readPlanningInputs(value: unknown): PlanningInputs | undefined {
 
 /** 读取当前步骤门，复用后端投影的版本信息。 */
 export function technicalPlanningGate(workflow?: WorkflowRunPayload): {
+  contractRevision?: { name: string; pageId: string; feedback: string }
   gateId: string; step: number; reachedStep: number; visitedStep: number; inputs?: PlanningInputs
 } | undefined {
   const gate = workflow?.state?.application_planning_interrupt as {
     gateId?: string; phase?: string; clarification?: {
       technicalPlanningStep?: number; technicalPlanningReachedStep?: number
       technicalPlanningVisitedStep?: number; planningInputs?: unknown
+      contractRevision?: { name: string; pageId: string; feedback: string }
     }
   } | undefined
   const step = gate?.clarification?.technicalPlanningStep
   return gate?.phase === 'planning_stage_entry' && gate.gateId && step && step >= 1 && step <= 4
     ? { gateId: gate.gateId, step, reachedStep: gate.clarification?.technicalPlanningReachedStep ?? step,
         visitedStep: gate.clarification?.technicalPlanningVisitedStep ?? step,
-        inputs: readPlanningInputs(gate.clarification?.planningInputs) } : undefined
+        inputs: readPlanningInputs(gate.clarification?.planningInputs),
+        contractRevision: gate.clarification?.contractRevision } : undefined
 }
 
 /** 本地浏览始终沿用真实确认门，模板等待阶段没有挂起门时绑定当前运行。 */

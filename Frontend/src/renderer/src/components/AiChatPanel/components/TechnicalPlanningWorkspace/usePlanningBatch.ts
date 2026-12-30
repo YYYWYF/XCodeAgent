@@ -21,7 +21,7 @@ async function requestBatch(context: Context, request: TechnicalConfigurationReq
 /** 管理选源和契约批次，工作区记录执行顺序，继续时只处理剩余项。 */
 export function usePlanningBatch(context: Context, enabled: boolean,
   applySources: (batch: PlanningBatch, names: string[], initial: boolean) => void,
-  confirmDrafts: (selections: DraftSelection[]) => Promise<void>, queueMode: PlanningBatch['mode'] = 'generate',
+  confirmDrafts: (selections: DraftSelection[], snapshot: PlanningBatch) => Promise<void>, queueMode: PlanningBatch['mode'] = 'generate',
   onQuestion?: (name: string) => void,
   saveMatches?: (names: string[], snapshot: PlanningBatch) => Promise<void>, runningContract?: string) {
   const [batch, setBatch] = useState<PlanningBatch>()
@@ -375,7 +375,7 @@ export function usePlanningBatch(context: Context, enabled: boolean,
       return
     }
     const selections = generatedDrafts(snapshot, names)
-    if (selections.length) await confirmDrafts(selections)
+    if (selections.length) await confirmDrafts(selections, snapshot)
   }
 
   /** 清单直接重试当前接口，不改变其他勾选项，也不重新调用模型。 */
@@ -388,8 +388,8 @@ export function usePlanningBatch(context: Context, enabled: boolean,
   /** 提交时从当前可确认集合再筛一次，排除已改来源、过期和未选草稿。 */
   function confirm(rows: BatchRow[]): void {
     const selected = selectedDrafts(rows, selection)
-    if (!selected.length) return
-    void perform('confirm', () => confirmDrafts(selected))
+    if (!selected.length || !batch) return
+    void perform('confirm', () => confirmDrafts(selected, batch))
   }
 
   return {

@@ -278,7 +278,7 @@ def affected_planning_step(before: dict, after: dict, step: int) -> int | None:
 
 def advance(state: dict, step: int, confirmation: dict) -> dict:
     """只接收当前步骤允许修改的内容，修改清单后按页面和接口名保留可复用选择。"""
-    from app.services.planning_inventory_revision import changed_contracts, inventory_basis, prepare_inventory_review
+    from app.services.planning_inventory_revision import inventory_basis, prepare_inventory_review, review_inventory_changes
     from app.workspace.planning_input_documents import planning_capabilities
 
     config = ApplicationConfigRepository(state["workspace"]).load()
@@ -289,6 +289,7 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
     if not data["runiu"]:
         data.pop("usage", None)
     if step == 1:
+        data.pop("inventoryChanges", None)
         effective_state = state
         if state.get("workspace"):
             from pathlib import Path
@@ -331,7 +332,7 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
         )
         old = {row["name"]: ref for row, ref in zip(data["items"], data.get("sources", []))}
         basis = inventory_basis(state, rows)
-        changed = changed_contracts(data, rows, basis)
+        changed = review_inventory_changes(data, rows, basis, confirmation, state["workspace"])
         # 只在用户确认清单后失效受影响契约。仍存在的接口沿用原来源，新接口留待匹配。
         data["contracts"] = {name: record for name, record in data.get("contracts", {}).items()
                              if name not in changed}
@@ -405,7 +406,33 @@ def advance(state: dict, step: int, confirmation: dict) -> dict:
     return data
 
 
-def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
+def resume_confirmed_configuration(state: dict) -> tuple[dict, dict] | None:
+    """需求修订后复用本轮已确认的选型，按最新需求重新准备清单核对。"""
+    from app.services.technical_planning_configuration import check_planning_configuration
+    from app.workspace.planning_input_documents import read_planning_inputs, scoped_inventory
+
+    scope = state.get("planning_scope_id") or state.get("active_thread_id")
+    if not scope or not state.get("workspace"):
+        return None
+    # 已确认清单可以证明选型已完成。尚未确认清单时，以本轮第一步的确认记录为准。
+    previous = scoped_inventory(state["workspace"], scope)
+    if not previous and state.get("technical_configuration_scope") != scope:
+        return None
+    config = ApplicationConfigRepository(state["workspace"]).load()
+    try:
+        check_planning_configuration(config, state, 1)
+    except ValueError:
+        # 新需求可能新增授权或孺牛依赖，仍需用户补全技术配置。
+        return None
+    receipt = commit_planning_confirmation(
+        {**state, "technical_planning_inputs": previous},
+        {"step": 1, "configurationChanged": False},
+        reviewing_inventory=bool(previous),
+    )
+    return read_planning_inputs(state["workspace"]), receipt
+
+
+def commit_planning_confirmation(state: dict, confirmation: dict, *, reviewing_inventory: bool = False) -> dict:
     """按本次实际变化发布草稿，向原生流程返回继续步骤所需的标记。"""
     from app.workspace.planning_input_documents import save_planning_inputs, scoped_inventory
 
@@ -431,6 +458,9 @@ def commit_planning_confirmation(state: dict, confirmation: dict) -> dict:
                 carried_over = True
         state = {**state, "technical_planning_inputs": before}
     inputs = advance(state, step, confirmation)
+    if reviewing_inventory and step == 1 and inputs.get("inventoryBasis"):
+        # 修订未影响接口时也展示清单核对结果，空页面范围无需调用模型。
+        inputs.setdefault("inventoryReview", {"pageIds": [], "affected": [], "previousPages": before["pages"]})
     inputs.setdefault("contracts", {})
     if "pendingUpdates" in inputs:
         pending = [name for name in inputs["pendingUpdates"] if name not in inputs["contracts"]]

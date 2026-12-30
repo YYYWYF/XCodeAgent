@@ -1,8 +1,11 @@
 import type { ReactElement } from 'react'
 import type { ApiItem, InventoryImpact, PlanningInputs } from '../../../../service/technicalPlanningConfiguration'
 import './InventoryChanges.less'
+import type { InventoryAnalysis } from './useInventoryRevision'
 
-export type InventoryBaseline = Pick<PlanningInputs, 'items' | 'pages'> & { proposed?: InventoryImpact[] }
+export type InventoryBaseline = Pick<PlanningInputs, 'items' | 'pages'> & {
+  proposed?: InventoryImpact[]
+}
 export type ReviseRequirements = (request: string, baseline: InventoryBaseline) => Promise<void>
 
 /** 页面与接口共同定位一次引用，保留同名接口的其他调用方。 */
@@ -43,6 +46,34 @@ export function inventoryChanges(before: ApiItem[], after: ApiItem[]): Inventory
   }
   for (const row of previous.values()) changes.push({ ...row, action: 'remove' })
   return changes
+}
+
+/** 核对后未改变的接口自动沿用，变更用途时必须有对应契约已覆盖的依据。 */
+export function reusableContracts(inputs: PlanningInputs, items: ApiItem[], analysis?: InventoryAnalysis): string[] {
+  if (!inputs.inventoryReview || !analysis) return []
+  const changes = inventoryChanges(inputs.items, items)
+  const edited = new Set(inventoryChanges(analysis.items, items).map(row => row.name))
+  const affected = new Set([...inputs.inventoryReview.affected, ...changes.map(row => row.name)])
+  return [...affected].filter(name => {
+    if (!Object.prototype.hasOwnProperty.call(inputs.contracts ?? {}, name) || edited.has(name)) return false
+    const related = changes.filter(row => row.name === name)
+    return !related.length || (analysis.coveredContracts.includes(name) &&
+      related.every(row => row.action === 'update' && !row.details?.length))
+  })
+}
+
+/** 按接口而非页面引用统计本次确认结果，保留已删除接口的名称。 */
+export function InventoryResult({ changes }: { changes: NonNullable<PlanningInputs['inventoryChanges']> }): ReactElement {
+  const groups = [
+    ['新增', changes.added], ['已变更', changes.changed], ['未变更', changes.unchanged],
+    ['已移除', changes.removed], ['变更后沿用已保存契约', changes.reused]
+  ] as const
+  return <details className="pc-inventory-changes" open>
+    <summary>API 清单修订结果 · 新增 {changes.added.length} · 变更 {changes.changed.length} · 未变更 {changes.unchanged.length} · 移除 {changes.removed.length}</summary>
+    {groups.map(([label, names]) => names.length > 0 && <section key={label}>
+      <strong>{label}</strong><div>{names.join('、')}</div>
+    </section>)}
+  </details>
 }
 
 /** 只有全部页面引用都被移除才标为删除接口，新增共享引用同样单独标注。 */

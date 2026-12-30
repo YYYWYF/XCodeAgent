@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { Alert, Button, Drawer, Input, Popconfirm } from 'antd'
 import { CheckOutlined, CodeOutlined, EditOutlined, ReloadOutlined, SettingOutlined, ThunderboltOutlined } from '@ant-design/icons'
@@ -9,7 +9,7 @@ import {
 import { entryFor } from './planningBatch'
 import { sameSource } from './planningSources'
 import type { ReviseRequirements } from './InventoryChanges'
-import { ContractRevisionDrawer } from './ContractRevisionDrawer'
+import type { RevisionEditor } from './ContractRevisionDrawer'
 import { ContractConversation, inferredFields } from './ContractQuestions'
 import { CompositionResources, type CatalogEntry } from './CompositionResources'
 import { TableReview } from './TableReview'
@@ -48,7 +48,9 @@ type Props = {
   onRebind?: (request: ContractGeneration) => void
   generationBlocked: boolean
   initialFeedback?: string
+  takeRevisionFeedback?: () => string | undefined
   onFeedbackChange: (text: string) => void
+  onOpenRevision: (editor: RevisionEditor) => void
   sourceControls: ReactElement
   recommendation?: (locked: boolean) => ReactElement
   taskAction?: ReactElement
@@ -74,7 +76,7 @@ type Props = {
 /** 单项和批量共用工作区草稿，待澄清时先收齐用户选择再生成预览。 */
 export default function ContractDrawer({
   item, context, source, catalog, catalogLoading, createTable = false, frontendOnly = false, inputs,
-  sourceOnly, contractActions, onBindSource, onRebind, beforeReplace, onReviseRequirements, generationBlocked, initialFeedback, onFeedbackChange,
+  sourceOnly, contractActions, onBindSource, onRebind, beforeReplace, onReviseRequirements, generationBlocked, initialFeedback, onFeedbackChange, onOpenRevision, takeRevisionFeedback,
   saved, cached, resetPreview, sourceControls, recommendation, onDraft, disabled, onBusyChange, onClose, onConfirm, onDiscard,
   verifiedDesign, onUseTables, onSaveAnswers, flushAnswers, taskAction, configurationReadOnly, onEditConfiguration,
   onCancelConfiguration, startOnConfiguration, onGenerationChange, takeGeneration, embeddedConversation, autoOpenQuestion, onCancelQuestion, autoSaving, saveFailed
@@ -83,18 +85,22 @@ export default function ContractDrawer({
   const initial = !resetPreview && !createTable && cached?.status === 'ready' ? cached.contract : undefined
   const [draftId, setDraftId] = useState(cached?.draftId)
   const composing = source.kind === 'compose'
-  const review = createTable || resetPreview ? undefined : cached?.review
+  // 换表后仍从冲突面板继续本次修改，不再展示旧契约预览或使用旧表方案。
+  const sourceRevision = !createTable && cached?.review?.problems.conflict?.kind === 'revision_source'
+    ? cached.review.feedback || cached.review.problems.conflict.change : undefined
+  const review = createTable || (resetPreview && !sourceRevision) ? undefined : cached?.review
   const gapText = cached?.review?.problems.gaps.map(gap => gap.requirement + '，' + gap.reason + '。' + gap.suggestion).join('\n')
   const extendTable = createTable && !!gapText && !!source.tables?.length
   const [feedback, setFeedback] = useState(createTable ? (gapText || '').slice(0, 3600) : initialFeedback ?? review?.feedback ?? '')
   const [question, setQuestion] = useState(createTable || resetPreview ? '' : cached?.question || '')
-  const [error, setError] = useState(createTable ? '' : cached?.error || '')
+  const [error, setError] = useState(createTable || cached?.status === 'failed' ? '' : cached?.error || '')
   const [pending, setPending] = useState<'design' | 'verify' | 'execute' | 'contract' | 'confirm' | 'discard'>()
   const [configureConflict, setConfigureConflict] = useState(false)
-  const [revisionOpen, setRevisionOpen] = useState(false)
+  const sourceSection = useRef<HTMLElement>(null)
+  const resumeRevision = !!sourceRevision && (resetPreview || configureConflict)
   const [editing, setEditing] = useState(!!startOnConfiguration || (!saved && !initial) || createTable || !!question || !!resetPreview)
   const [selection, setSelection] = useState(source)
-  const carried = createTable ? undefined : verifiedDesign ?? initial ?? (review ? cached : undefined)
+  const carried = createTable ? undefined : verifiedDesign ?? initial ?? (review && !resetPreview ? cached : undefined)
   const [proposal, setProposal] = useState<TableProposal | undefined>(carried?.proposal)
   const [changes, setChanges] = useState<TablePlan[]>(carried?.changes || [])
   const [statuses, setStatuses] = useState<string[]>(() => (carried?.changes || []).map(() => '结构已核验'))
@@ -136,7 +142,7 @@ export default function ContractDrawer({
   const conversation = !createTable && !sourceOnly && !onRebind && (review?.id || question)
   const sourceChanged = !!onRebind || (!!beforeReplace && !initial)
   const reviewing = !!current && !editing && !sourceChanged && !conversation
-  const previewAvailable = !!current && !sourceChanged && !question
+  const previewAvailable = !!current && !sourceChanged && !question && !sourceRevision
   const canRetrySave = !!initial && !!saveFailed && !!draftId && !locked && !question && !review
   const verifying = !!proposal && !verified
   const tableMode = designing || verifying
@@ -272,7 +278,6 @@ export default function ContractDrawer({
       }
       // 下一轮澄清有独立的回答，避免把已提交的修改意见预填成用户的回答。
       if (!design && (result.contract || result.question || entryFor(result.batch, item.name)?.review)) {
-        setRevisionOpen(false)
         onFeedbackChange('')
         if (!result.contract) setFeedback('')
       }
@@ -324,11 +329,10 @@ export default function ContractDrawer({
   const revisionDisabled = locked || generationBlocked || !!taskAction
 
   /** 已有契约先暂存换源修订，初次绑定走选源流程。 */
-  function submitRevision(): void {
-    if (revisionDisabled || (!sourceChanged && !feedback.trim())) return
-    const request = { previous: current?.group, feedback: feedback.trim() }
+  function submitRevision(text: string): void {
+    if (revisionDisabled || (!sourceChanged && !text.trim())) return
+    const request = { previous: current?.group, feedback: text.trim() }
     if (onRebind) {
-      setRevisionOpen(false)
       onRebind(request)
     } else {
       void generate(false, undefined, request)
@@ -336,13 +340,23 @@ export default function ContractDrawer({
   }
 
   /** 打开修改对话时不改变当前预览和配置的编辑状态。 */
-  function openRevision(): void {
+  function openRevision(text = feedback): void {
     setError('')
-    setRevisionOpen(true)
+    onOpenRevision({ name: item.name, source, catalog, changed: sourceChanged, feedback: text,
+      onChange: text => { setFeedback(text); onFeedbackChange(text) }, onSubmit: submitRevision })
   }
 
+  // 开发阶段已确认的修改直接提交，使用同一对话展示进度、冲突及保存结果。
+  useEffect(() => {
+    if (!takeRevisionFeedback || !current || !revisable || revisionDisabled || catalogLoading) return
+    const text = takeRevisionFeedback()?.trim()
+    if (!text) return
+    openRevision(text)
+    submitRevision(text)
+  }, [takeRevisionFeedback, current, revisable, revisionDisabled, catalogLoading])
+
   const revisionAction = <Button type="primary" icon={<EditOutlined />} disabled={revisionDisabled}
-    onClick={openRevision}>AI 修改契约</Button>
+    onClick={() => openRevision()}>AI 修改契约</Button>
 
   // 未保存成功时只提供恢复操作，避免把临时结果展示成正式契约。
   if (initial && saveFailed && !question && !review) {
@@ -379,7 +393,7 @@ export default function ContractDrawer({
           {pending === 'execute' ? '正在提交 SQL' : '刷新并核验实际表'}
         </Button>
       ) : conversation ? null : taskAction ?? (sourceChanged ?
-        <Button type="primary" disabled={revisionDisabled} onClick={openRevision}>应用配置并修改契约</Button>
+        <Button type="primary" disabled={revisionDisabled} onClick={() => openRevision()}>应用配置并修改契约</Button>
         : current ? (!contractActions && revisionAction)
         : <Button type="primary" icon={<ThunderboltOutlined />} loading={pending === 'contract' || awaitingSave}
             disabled={revisionDisabled} onClick={() => void generate()}>AI 生成契约</Button>)}
@@ -390,10 +404,6 @@ export default function ContractDrawer({
   const answeringInPanel = embeddedConversation && !!conversation && !configureConflict
   const content = <>
     {revisable && contractActions && createPortal(revisionAction, contractActions)}
-    {revisable && revisionOpen && <ContractRevisionDrawer split={!!contractActions} name={item.name} source={source} catalog={catalog}
-      changed={sourceChanged} feedback={feedback} pending={pending === 'contract'} disabled={revisionDisabled}
-      error={error} onChange={text => { setFeedback(text); onFeedbackChange(text) }}
-      onClose={() => setRevisionOpen(false)} onSubmit={submitRevision} />}
     {!answeringInPanel && !sourceOnly && !createTable && <div className="pc-view-switch" role="group" aria-label="契约视图">
       <button type="button" aria-pressed={!reviewing} disabled={viewLocked} onClick={() => setEditing(true)}>
         <SettingOutlined />{tableMode ? '表结构设计' : '契约配置'}
@@ -409,12 +419,13 @@ export default function ContractDrawer({
         canCollapse={(clarifying || !!tableUsage.length) && !question} feedback={feedback} onFeedback={setFeedback}
         covered={covered} disabled={locked || started} onChange={names => { setCovered(names); setRows([]) }} />}
       {createTable && clarifying && <TableQuestions rows={rows} disabled={locked} onChange={setRows} />}
-      {!answeringInPanel && !createTable && !reviewing && <section className="pc-source">
+      {!answeringInPanel && !createTable && !reviewing && <section className="pc-source" ref={sourceSection}>
         <div className="pc-heading"><strong>数据来源</strong>
-          {!configurationReadOnly && (!review || configureConflict) && !tableMode &&
+          {!configurationReadOnly && (!review || configureConflict || sourceRevision) && !tableMode &&
             recommendation?.(locked)}
         </div>
         {sourceControls}
+        {resumeRevision && <small>本次修改：{sourceRevision}</small>}
         {composing && <small>可选择数据表和外部 API 辅助定义契约字段，编排逻辑在开发阶段生成。</small>}
         {frontendOnly && <small>纯前端工程沿用外部 API 的方法、路径和原始字段名。</small>}
         {cached?.status === 'matched' && cached.reason && sameSource(source, cached.source) &&
@@ -429,8 +440,14 @@ export default function ContractDrawer({
         autoOpen={autoOpenQuestion} onCancel={onCancelQuestion} name={item.name}
         inventory={inputs} pages={inputs.pages.filter(page => inputs.items.some(row => row.name === item.name && row.pageId === page.pageId)).map(page => page.name)}
         flushAnswers={flushAnswers} onReviseRequirements={onReviseRequirements} onCancelRevision={saved ? onCancelConfiguration : undefined}
-        onConfigure={() => { setConfigureConflict(true); editConfiguration() }}
-        review={review} frontendOnly={frontendOnly} locked={locked} pending={pending === 'contract'}
+        onConfigure={() => {
+          setError('')
+          setConfigureConflict(true)
+          editConfiguration()
+          // 等侧栏收起、来源控件挂载后，将配置区滚动到可见位置。
+          requestAnimationFrame(() => sourceSection.current?.scrollIntoView({ block: 'center' }))
+        }}
+        review={review} frontendOnly={frontendOnly} locked={locked || (!!sourceRevision && !!generationBlocked)} pending={pending === 'contract'}
         question={question} feedback={feedback} onFeedback={setFeedback} error={error}
         onSave={value => review && onSaveAnswers(review.id, value)}
         onGenerate={value => void generate(false, value)} />}
@@ -532,6 +549,6 @@ export default function ContractDrawer({
 
   return <div className="planning-contract-drawer planning-contract-inline">
     {content}
-    {!sourceOnly && (!review || reviewing || tableMode || onCancelConfiguration) && footer}
+    {!sourceOnly && !sourceRevision && (!review || reviewing || tableMode || onCancelConfiguration) && footer}
   </div>
 }

@@ -91,6 +91,9 @@ def application_planning_review_payload(
             "technicalPlanningVisitedStep": max(step, state.get("technical_planning_visited_step") or 0),
             "planningInputs": state.get("technical_planning_inputs", {}) if step else {},
         }
+        # 仅首次开发修订门携带原意见；保存或切步会换发 setupId，不重复打开编辑器。
+        if step == 4 and state.get("technical_contract_revision") and state.get("technical_planning_setup_id") == state.get("change_id"):
+            clarification["contractRevision"] = state["technical_contract_revision"]
     revision_source = {
         "artifact": artifact_value,
         "clarification": clarification,
@@ -365,6 +368,14 @@ def prepare_application_planning_review_resume(
                 target_node="ui_confirmation",
             )
         step = int(state.get("technical_planning_step") or 0)
+        update["technical_contract_revision"] = {}
+        if submission.action == "enter_planning" and step == 0:
+            from app.services.technical_planning_inputs import resume_confirmed_configuration
+
+            # 只在重新入场时接续选型，显式返回技术配置仍打开第一步。
+            saved_step = resume_confirmed_configuration(state)
+            if saved_step is not None:
+                step = 1
         if submission.action == "back_to_technical_configuration":
             step = 0
         next_step = step + 1
@@ -372,6 +383,7 @@ def prepare_application_planning_review_resume(
             inputs, confirmation = saved_step
             update["technical_planning_inputs"] = inputs
             if step == 1 and state.get("workspace"):
+                update["technical_configuration_scope"] = state.get("planning_scope_id") or state.get("active_thread_id", "")
                 # 技术配置步骤 1 可能更新了页面根路由并重编 product.json / ui-designs.json，
                 # 同步刷新 checkpoint 中的上游产物，使后续步骤与规划生成使用最新页面路径。
                 from pathlib import Path

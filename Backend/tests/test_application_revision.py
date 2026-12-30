@@ -299,6 +299,44 @@ class RevisionRoutingTests(unittest.TestCase):
             self.assertEqual(state["formal_revision"]["sourceThreadId"], "source-thread")
             self.assertNotIn("lifecycle", state)
 
+    def test_endpoint_contract_revision_opens_existing_contract_gate(self) -> None:
+        """开发阶段仅修改目标契约，复用已确认清单，保存后不再预填旧意见。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from app.graph.application_planning_interrupts import application_planning_review_payload
+        from app.protocols.workflow.request import workflow_run_inputs
+
+        target = {"type": "endpoint", "apiContractId": "product", "endpointId": "product.list"}
+        impact = {"interactionId": "impact_list", "formalBranch": "workbench_plan_revision",
+                  "earliestArtifact": "technical-plan", "revisionType": "technical_contract_change"}
+        values = {"request": "新增价格字段", "revision_impact": impact, "change_target": target}
+        saver = SimpleNamespace(aget_tuple=AsyncMock(return_value=SimpleNamespace(checkpoint={"channel_values": values})))
+        inputs = {"inventoryBasis": {"scope": "original"}, "items": [{"pageId": "list", "name": "查询商品"}],
+                  "contracts": {"查询商品": {"group": {"id": "product", "endpoints": [{"id": "product.list"}]}}}}
+        artifacts = {key: {} for key in ("requirement_spec", "product_plan", "ui_designs", "technical_plan")}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("app.persistence.checkpoints.workflow_checkpointer", AsyncMock(return_value=saver)),
+            patch("app.services.planning_contract_revision_entry.read_planning_inputs", return_value=inputs),
+            patch("app.services.planning_contract_revision_entry.load_stage_artifacts", return_value=artifacts),
+        ):
+            payload, state = asyncio.run(_prepare_start_design_revision_payload(
+                {"threadId": "planning", "runId": "run", "forwardedProps": {"workspaceRoot": directory}},
+                {"source": "conversation_handoff", "sourceThreadId": "dev", "sourceRunId": "dev-run",
+                 "formalBranch": "workbench_plan_revision", "target": target, "request": values["request"],
+                 "confirmedImpact": {"interactionId": "impact_list"}},
+            ))
+            run = workflow_run_inputs(payload, server_state=state)
+            self.assertEqual(run["resume_from"], "planning_stage_entry")
+            entry = run["resume_values"]
+            self.assertEqual(entry["planning_stage_handoff"]["targetPhase"], "planning")
+            gate = application_planning_review_payload(entry, "planning_stage_entry")["clarification"]
+            self.assertEqual(gate["technicalPlanningStep"], 4)
+            self.assertEqual(gate["contractRevision"], {"pageId": "list", "name": "查询商品", "feedback": "新增价格字段"})
+            entry["technical_planning_setup_id"] = "next"
+            self.assertNotIn("contractRevision", application_planning_review_payload(entry, "planning_stage_entry")["clarification"])
+
     def test_formal_route_keeps_transitive_downstream_artifact_closure(self) -> None:
         """单次分类 JSON 仍须由服务端补齐最早产物的下游闭包。"""
 

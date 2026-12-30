@@ -2,13 +2,16 @@ import type { WorkflowDesignStageRevisionStart, WorkflowRevisionImpact } from '.
 import type { ApplicationPlanningAuthoritativeSnapshot } from '../../service/applicationPlanningRecovery'
 import type { SessionIdentity } from './hooks/sessionRuntime'
 import type { WorkflowRunPayload } from '../../typings'
+import { technicalPlanningGate } from '../../service/technicalPlanningConfiguration'
 
 /** 技术修订的当前 Thread 已进入真实节点时显示原阶段会话。 */
 export function technicalRevisionStageEntryReady(
   session: SessionIdentity, workflow: WorkflowRunPayload | undefined
 ): boolean {
-  return Boolean(workflow?.threadId === session.threadId && workflow.state?.change_id &&
-    String(workflow.state?.phase || workflow.summary.phase || '').startsWith('technical_planning'))
+  if (!workflow || workflow.threadId !== session.threadId) return false
+  if (technicalPlanningGate(workflow)?.contractRevision) return true
+  return Boolean(workflow.state?.change_id &&
+    String(workflow.state.phase || workflow.summary.phase || '').startsWith('technical_planning'))
 }
 
 /** 来源会话只负责定位 Thread，继续位置由其 checkpoint 决定。 */

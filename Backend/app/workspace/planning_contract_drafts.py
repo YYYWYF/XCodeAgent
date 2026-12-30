@@ -39,6 +39,7 @@ class DraftEntry(BaseModel):
     proposal: dict | None = None
     changes: list[dict] = Field(default_factory=list)
     revision: bool = False
+    requirementAddition: str = Field(default="", max_length=1000)
     error: str = ""
     draftId: str = ""
     execution: str = ""

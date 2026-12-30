@@ -32,6 +32,19 @@ class InventoryRevisionTests(TestCase):
         self.assertEqual(rows[1]["name"], "分页查询")
         self.assertEqual(self.rows[0]["name"], "读取商品")
 
+    def test_saved_contract_coverage_on_revision(self):
+        """同一次增量分析核对已保存的契约，返回可沿用的接口。"""
+        name = self.rows[0]["name"]
+        self.data["contracts"] = {name: {"markdown": "商品响应只返回名称"}}
+        result = {"items": [{**self.rows[0], "purpose": "只返回名称"}],
+                  "removed": [], "coveredContracts": [name]}
+        covered = []
+        with patch("app.agents.main.planning_output_repair.generate_checked",
+                   side_effect=lambda prompt, check, *, repair, context: check(json.dumps(result), False)) as generate:
+            suggest_inventory(self.state, [], "", incremental=True, covered_contracts=covered)
+        self.assertIn("商品响应只返回名称", generate.call_args.args[0])
+        self.assertEqual(covered, [name])
+
     def test_shared_purpose_and_page_guard(self):
         """用途跨页同步，禁止模型删除范围外的引用。"""
         update = {**self.rows[0], "purpose": "返回名称与分类"}

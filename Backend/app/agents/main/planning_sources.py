@@ -35,6 +35,8 @@ INVENTORY_RULES = """# 任务
 """
 
 INVENTORY_REVISION_RULES = """## 需求修订后的接口核对
+- 按接口判断，页面整体描述变化不代表同页每个接口都变了。涉及返回字段、筛选、校验或业务规则变化必须在对应接口的用途里体现。
+- 对用途变化的接口，将新版用途与已保存契约逐一比对。coveredContracts 只列已完整满足新版用途的接口名称，例如契约已删除价格且需求同步删除价格。字段、约束不一致或无法确认时不列入。没有时返回空数组。
 - 仅核对下方指定页面。逐项对照最新业务要求、验收条件和页面动作。与原用途一致的接口保持原名、原文和绑定，不为润色重写。业务单位、枚举、筛选或返回字段有变化时给出完整新用途。
 - items 只列新增和修改的完整行。删除必须在 removed 中按 pageId 和 name 明确列出。省略即保留，已删除的整页由平台清理。无变化时两个数组均为空。
 - 同名接口的用途及访问要求会同步到所有引用页面，仍有其他调用方时不要削减其能力。仅单页职责分离时，移除该页引用并新增不同名称的接口。
@@ -49,6 +51,7 @@ def _inventory_rules(incremental: bool) -> str:
                          "bindings": [{"actionId": "动作ID", "stepId": None}]}]}
     if incremental:
         sample["removed"] = [{"pageId": "页面ID", "name": "移除的接口名"}]
+        sample["coveredContracts"] = []
     return INVENTORY_RULES + rules + f"""
 ## 输出格式
 只输出一个 JSON 对象，所有标识必须来自对应页面。
@@ -229,6 +232,7 @@ def suggest_inventory(
     login_enabled: bool = False,
     authorization_enabled: bool = False,
     incremental: bool = False,
+    covered_contracts: list[str] | None = None,
 ) -> list[dict]:
     """从需求和页面动作整理可编辑建议，不提交正式清单。"""
     from app.agents.main.planning_output_repair import generate_checked
@@ -249,13 +253,27 @@ def suggest_inventory(
     context = _inventory_context(
         state, items, feedback, login_enabled, authorization_enabled=authorization_enabled,
     )
+    # 仅核对变化页实际引用的已保存契约，不向清单模型提供其他页面的契约。
+    if incremental:
+        saved = {item.name: data["contracts"][item.name]["markdown"] for item in items
+                 if item.pageId in allowed and item.name in data.get("contracts", {})}
+        if saved:
+            context += "\n\n## 已保存契约（只读，按接口名核对）\n" + json.dumps(saved, ensure_ascii=False)
 
     def check(raw: str, _retry: bool) -> list[dict]:
         """每次都用已确认页面和动作核对模型清单。"""
         result = extract_json_object(raw)
         if result is None or not isinstance(result.get("items"), list):
             raise ValueError("请返回包含 items 数组的 JSON 对象。")
-        rows = merge_inventory_delta(data, result) if incremental else result["items"]
+        if incremental:
+            rows = merge_inventory_delta(data, {key: value for key, value in result.items() if key != "coveredContracts"})
+            covered = result.get("coveredContracts", [])
+            if not isinstance(covered, list) or any(not isinstance(name, str) or name not in saved for name in covered):
+                raise ValueError("coveredContracts 只能列出当前核对范围内已保存的接口名称。")
+            if covered_contracts is not None:
+                covered_contracts[:] = covered
+        else:
+            rows = result["items"]
         return inventory(state, rows, login_enabled=login_enabled,
                          authorization_enabled=authorization_enabled)
 

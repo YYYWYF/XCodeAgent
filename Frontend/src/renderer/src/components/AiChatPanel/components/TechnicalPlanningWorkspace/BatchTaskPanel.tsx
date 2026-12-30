@@ -49,7 +49,7 @@ export function BatchTaskPanel({ sequence, sourcing, controller, rows, confirmed
   const failed = tasks.filter(({ status }) => status === 'failed' || status === 'saveFailed')
   const pending = tasks.filter(({ status }) => status === 'question' || status === 'changed')
   const canResume = sequence ? sequence.paused : !!batch && !!remaining.length && !needsRead && !active
-  const result = pending[0] || failed[0] || tasks[0]
+  const result = pending[0] || tasks.find(task => task.status !== 'failed')
   const retryRows = failed.flatMap(({ name, status }) => {
     // 保存失败保留原草稿，从详情重试保存，无需再次调用生成。
     if (status === 'saveFailed') return []
@@ -72,14 +72,14 @@ export function BatchTaskPanel({ sequence, sourcing, controller, rows, confirmed
         <span>成功 {successful} · 待处理 {pending.length} · 失败 {failed.length}</span></div>
       <ul className="ptq-list">
         {tasks.map(({ name, status }) => <li key={name}>
-          <button type="button" disabled={disabled || active || !!sequence} onClick={() => onPick(name)} title={name}>
+          <button type="button" disabled={disabled || active || !!sequence || status === 'failed'} onClick={() => onPick(name)} title={name}>
             <span className="ptq-name">{name}</span>
             <span className="ptq-state" data-status={status}>
               {status === 'running' && <LoadingOutlined spin />}
               {sourcing && status === 'running' ? controller.sourceStage
                 : status === 'question' && entryFor(batch, name)?.problemKind === 'conflict' ? '待决策' : taskLabels[status]}
             </span>
-            {!active && !sequence && <RightOutlined aria-hidden="true" />}
+            {!active && !sequence && status !== 'failed' && <RightOutlined aria-hidden="true" />}
           </button>
         </li>)}
       </ul>

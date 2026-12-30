@@ -436,6 +436,7 @@ def _workflow_start_node(
                 "requirements",
                 "product_planning",
                 "ui_confirmation",
+                "planning_stage_entry",
                 "technical_planning",
                 "template_reconcile",
                 "project_planning",

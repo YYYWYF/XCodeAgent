@@ -105,15 +105,20 @@ def application_page_planning_capabilities() -> dict[str, Any]:
             "contractReview": {
                 "saveFields": ["target", "reviewId", "decisions"],
                 "decisionFields": ["mode", "answers", "note"],
-                "modes": ["supplement", "infer", "adjust"],
+                "modes": ["supplement", "infer", "adjust", "keep", "revise", "explain"],
+                "conflictKinds": ["source", "request", "revision_source"],
                 "discardFields": ["target", "reviewId", "draftId"],
                 "cancelFields": ["target", "mode", "questionId"],
                 "problemKinds": ["unmatched", "gap", "clarify", "conflict"],
+                "revisionAdditionField": "requirementAddition",
             },
             "inputProjection": "clarification.planningInputs",
+            "contractRevisionEntry": {"step": 4, "field": "clarification.contractRevision",
+                                      "fields": ["pageId", "name", "feedback"]},
             "inventoryRevision": {"action": "inventory", "flag": "incremental",
-                                  "reviewField": "inventoryReview", "pendingField": "pendingUpdates"},
-            "optionalStepFields": {"3": ["targets", "tableDesigns"]},
+                                  "reviewField": "inventoryReview", "pendingField": "pendingUpdates",
+                                  "coverageField": "coveredContracts", "resultField": "inventoryChanges"},
+            "optionalStepFields": {"2": ["reuseContracts"], "3": ["targets", "tableDesigns"]},
             "externalTableDesign": {
                 "actions": ["designTables", "generateTableSql"], "sourceIdRequiredForCreate": False,
                 "previewOnly": True, "binding": "importedTables",
@@ -570,13 +575,26 @@ async def _prepare_start_design_revision_payload(payload: dict[str, Any], raw_re
         # 每份产物首次输入只读正式版；本轮生成后再沿用本轮草稿，不清理磁盘旧稿。
         "formal_revision_pending_artifacts": ["requirement_spec", "product_plan", "ui_designs", "technical_plan"]}
     design = impact["formalBranch"] == FormalRevisionBranch.DESIGN_STAGE_REVISION.value
+    entry = "design_intent_analysis" if design else "technical_planning_begin"
     if design:
         state["design_revision_intent"] = {"changeId": change_id, "interactionId": impact["interactionId"]}
         state["product_stage_conversation"] = False
+    elif (impact.get("revisionType") == "technical_contract_change"
+          and (values.get("change_target") or {}).get("type") == "endpoint"):
+        # 只消费来源会话已确认的目标，沿用契约确认门（界面第三步），不提前生成整份规划。
+        from app.services.planning_contract_revision_entry import contract_revision_entry
+
+        state.update(contract_revision_entry(state))
+        # 入口节点也用于设计阶段结束；显式记录目标阶段，使刷新后仍恢复到技术规划。
+        state["planning_stage_handoff"] = {
+            "workspaceRoot": workspace, "applicationId": forwarded.get("applicationId") or (forwarded.get("application") or {}).get("id"),
+            "sourceThreadId": request.sourceThreadId, "sourceRunId": request.sourceRunId, "targetPhase": "planning",
+        }
+        entry = "planning_stage_entry"
     else:
         # 从开发阶段新发起的技术修订只读取正式计划；旧草稿留在原处，生成后直接覆盖。
         state.update(prepare_technical_planning_retry(state, new_request=original, allow_initial_generation=True))
-    return ({**payload, "request": original, "resumeFrom": "design_intent_analysis" if design else "technical_planning_begin",
+    return ({**payload, "request": original, "resumeFrom": entry,
         "forwardedProps": {**forwarded, "workflowAction": None, "revisionRequest": None}}, state)
 
 
