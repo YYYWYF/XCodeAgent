@@ -58,6 +58,42 @@ class LegacyPlanningTests(unittest.TestCase):
         self.state.update(load_stage_artifacts(self.state, name))
         self.state.update((_requirements if name == "requirements" else _product_planning)(self.state))
 
+    def test_workbench_reads_json_without_markdown(self):
+        """开发目录、阶段输入和确认回执共用旧版文件，保留 CRLF 字节和接口身份。"""
+        from hashlib import sha256
+        from app.services.application_planning_persistence import confirm_application_planning_artifacts
+        from app.services.development_artifacts import catalog_targets
+
+        raw = self.originals[self.tech]
+        document = read_technical(self.tech, index_bytes=raw)
+        self.assertEqual(document.digest, sha256(raw).hexdigest())
+        self.assertEqual(document.plan, json.loads(raw))
+        self.assertEqual(document.markdown, "")
+        targets = catalog_targets(self.root.parent)
+        self.assertTrue(any(target.type == "endpoint" for target in targets))
+        fields = load_stage_artifacts(self.state, "api_design_readiness_gate")
+        self.assertEqual(fields["technical_plan"], document.plan)
+        receipt = confirm_application_planning_artifacts({**self.state, **fields})
+        technical = receipt["artifacts"]["technicalPlan"]
+        self.assertEqual(set(technical), {"json"})
+        self.assertEqual(technical["json"]["sha256"], document.digest)
+        self.assertEqual({p: p.read_bytes() for p in self.originals}, self.originals)
+        self.assertFalse(self.tech.with_suffix(".md").exists())
+
+    def test_json_only_draft_cannot_replace_formal_plan(self):
+        """只有结构完整的待确认旧草稿可读，草稿不能自行成为已确认版本。"""
+        path = self.root / "drafts/plans/technical-plan.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        plan = json.loads(self.originals[self.tech])
+        pending = {**plan, "confirmation_status": "pending_user_confirmation"}
+        path.write_bytes(json.dumps(pending).encode("utf-8"))
+        self.assertEqual(read_technical(path).plan, pending)
+        for invalid in (plan, {**pending, "architecture": None}, {**pending, "sourceSha256": None}):
+            path.write_bytes(json.dumps(invalid).encode("utf-8"))
+            with self.assertRaises(ValueError):
+                read_technical(path)
+        self.assertEqual(read_technical(self.tech).plan, plan)
+
     def revise_product(self):
         """模拟首次整稿生成，要求用户请求、两份旧文件均进入模型。"""
         with patch("app.agents.main.merged_prd.create_chat_model") as model:
@@ -197,3 +233,113 @@ class LegacyPlanningTests(unittest.TestCase):
         (self.root / PLAN).write_text(json.dumps(product), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "尚未确认"):
             read_prd(self.root)
+
+
+class LegacyPageFlowTests(unittest.TestCase):
+    """用旧版三份 JSON 和真实任务存储核对开发目录与详情，不启动开发。"""
+
+    def setUp(self):
+        """保留旧版完成时间和线程，去掉当时没有的步骤字段。"""
+        from tests.test_page_development import PageDevelopmentTests
+
+        page = self.page = PageDevelopmentTests()
+        self.addCleanup(page.doCleanups)
+        page.setUp()
+        bundle = read_prd(page.meta)
+        spec = {k: v for k, v in bundle.spec.items() if k not in {"sourceSha256", "features", "crossPageAcceptance"}}
+        page.write(SPEC, spec)
+        page.write(PLAN, {**bundle.plan, "requirement_spec_sha256": requirement_spec_sha256(spec)})
+        for name in (PRD, PRODUCT, "plans/technical-plan.md"):
+            path = page.meta / name
+            path.rename(path.with_suffix(".unused"))
+        page.write("plans/technical-plan.json", page.technical)
+        page.plan["confirmed_at"] = "2026-11-20T01:00:00Z"
+        self.state = json.loads((page.meta / "application-lifecycle.json").read_bytes())
+        self.previous = self.state["developmentArtifacts"]["pages"]["orders"] = {
+            "initialDevelopmentStatus": "completed", "changeStatus": "unchanged",
+            "completedRunId": "confirmation", "completedThreadId": "deleted-local-thread",
+            "completedAt": "2026-11-20T01:10:00Z"}
+        page.write("application-lifecycle.json", self.state)
+        self.build()
+
+    def build(self, completed=True):
+        """补上旧版执行内保存的范围和不可变计划身份。"""
+        from app.workspace.task_documents import write_build_execution_record
+        page = self.page
+        page.save_tasks()
+        page.save_build(completed=completed)
+        page.record["progress"].update({key: page.record[key] for key in
+            ("build_run_id", "build_run_plan_sha256", "build_execution_scope")})
+        write_build_execution_record({"workspace": str(page.root)}, page.record)
+
+    def flow(self):
+        """目录和详情只能根据同一份真实文件得到相同的只读进度。"""
+        from app.services.development_outline import development_outline
+        items = development_outline(str(self.page.root))
+        row = next(item for item in items if item["target"] == {"pageId": "orders"})
+        flow = self.page.overview()["flow"]
+        self.assertEqual(row["flow"], {k: flow[k] for k in row["flow"]})
+        return flow
+
+    def test_finished_history_does_not_create_checks_or_change_actions(self):
+        """无报告时只保留历史完成，不能捏造通过、跳过或更改原开发请求判断。"""
+        from app.services.page_development_files import page_development_flow
+        before = {p: p.read_bytes() for p in self.page.root.rglob("*") if p.is_file()}
+        self.assertEqual(self.flow(), {"stage": "completed", "status": "completed", "action": None,
+            "legacyProgress": {"stage": "completed", "status": "completed"}})
+        progress = self.page.overview()["progress"]
+        self.assertEqual((progress["prerequisiteStatus"], progress["unitTestStatus"]), ("pending", "pending"))
+        self.assertEqual(page_development_flow(self.page.root, "orders", progress, None)["stage"], "feature_verification")
+        self.assertEqual(before, {p: p.read_bytes() for p in self.page.root.rglob("*") if p.is_file()})
+
+    def test_unit_report_must_belong_to_this_build_and_current_files(self):
+        """重存后补出的 pending 不能单独证明完成，源文件变化后不能复用旧单测结论。"""
+        from hashlib import sha256
+        page = self.page
+        self.previous.update(prerequisiteStatus="pending", unitTestStatus="pending")
+        page.write("application-lifecycle.json", self.state)
+        self.assertEqual(self.flow()["stage"], "feature_verification")
+        (page.meta / "reports").mkdir(exist_ok=True)
+        path = "frontend/src/orders.tsx"
+        source = page.root / path
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(b"export default 1\r\n")
+        for skipped, expected in ((True, "skipped"), (False, "completed")):
+            page.write("reports/unit-test-report.json", {"generated_at": "2026-11-20T01:09:00Z",
+                "passed": True, "checks": [{"passed": True, "skipped": skipped}], "artifact_context": {
+                    "files": {path: sha256(source.read_bytes()).hexdigest()},
+                    "build_execution_scope": page.plan["build_execution_scope"],
+                    "plan_sha256": page.record["build_run_plan_sha256"]}})
+            self.assertEqual(self.flow()["legacyProgress"]["unitTestStatus"], expected)
+        source.write_bytes(b"export default 1\n")
+        self.assertEqual(self.flow()["stage"], "feature_verification")
+
+    def test_newer_work_and_changed_inputs_outrank_previous_completion(self):
+        """正式要求变化、后续 Build 暂停和新草稿分别保留原有的处理入口。"""
+        contract = self.page.current_plan["page_implementation_contracts"][0]
+        with patch.dict(contract, productAcceptance=["新的验收要求"]):
+            self.assertEqual(self.flow()["status"], "needs_regeneration")
+        self.build(completed=False)
+        self.assertEqual(self.flow()["action"], "continue_build")
+        self.page.save_pending()
+        self.assertEqual(self.flow()["status"], "awaiting_confirmation")
+
+    def test_explicit_failure_and_newer_thread_do_not_inherit_completion(self):
+        """新一轮的前置检查失败或执行线程变化时，不借用之前的完成结论。"""
+        self.previous["prerequisiteStatus"] = "failed"
+        self.page.write("application-lifecycle.json", self.state)
+        self.assertEqual(self.flow(), {"stage": "prerequisites", "status": "failed", "action": "generate"})
+        self.previous.pop("prerequisiteStatus")
+        self.previous["completedThreadId"] = "another-thread"
+        self.page.write("application-lifecycle.json", self.state)
+        self.assertEqual(self.flow()["stage"], "feature_verification")
+
+    def test_mapping_gate_preserves_pending_draft_without_authorizing_confirmation(self):
+        """旧映射缺失时能看到待确认进度，修复映射前仍然没有确认操作。"""
+        from app.services.api_design import ApiDesignError
+        self.page.save_pending()
+        with patch("app.services.page_development_files.page_plan_covers_current_input", side_effect=ApiDesignError()), \
+                patch("app.services.development_prerequisite_overview._read_readiness",
+                      return_value={"ready": False, "api_designs": []}):
+            self.assertEqual(self.flow(), {"stage": "prerequisites", "status": "blocked", "action": "generate",
+                "legacyProgress": {"stage": "planning", "status": "awaiting_confirmation"}})

@@ -26,6 +26,7 @@ import { act, create, type ReactTestRenderer, type ReactTestInstance } from 'rea
 import { installRendererDom } from './rendererDomHarness'
 import PageArtifactOverviewPanel from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactOverview'
 import PageDevelopmentFlow from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageDevelopmentFlow'
+import { outlineArtifact } from '../src/renderer/src/components/AiChatPanel/components/ApplicationOutline/OutlineArtifact'
 import PageArtifactTasks from '../src/renderer/src/components/AiChatPanel/components/DevelopmentArtifactsPanel/PageArtifactTasks'
 import {
   pageDevelopmentEntryPhase,
@@ -37,6 +38,56 @@ import type {
   PageDevelopmentRequest,
   PageDevelopmentRuntime
 } from '../src/renderer/src/service/pageArtifacts'
+
+// 旧版完成事实不替代新版检查，也不能让旧单测报告覆盖当前执行。
+test('旧版已完成页的目录和六步流程区分跳过、通过和无记录', () => {
+  for (const unitTestStatus of ['skipped', 'completed', undefined] as const) {
+    const props = {
+      flow: { stage: 'completed', status: 'completed', action: null,
+        legacyProgress: { stage: 'completed', status: 'completed', unitTestStatus } },
+      progress: { initialDevelopmentStatus: 'completed', prerequisiteStatus: 'pending', unitTestStatus: 'pending' },
+      onAction: () => undefined
+    } as const
+    const outline = outlineArtifact(props)
+    assert.equal(outline.progress.label, '已完成')
+    assert.match(outline.detail, /旧版已完成开发/)
+    const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, props))
+    const steps = html.match(/<li .*?<\/li>/g)!
+    assert.equal(steps.length, 6)
+    assert.match(steps[0], /无记录/)
+    assert.match(steps[3], /无有效记录/)
+    assert.match(steps[4], unitTestStatus === 'skipped' ? /已跳过/ : unitTestStatus ? /已完成/ : /无记录/)
+    assert.match(steps[5], /已完成/)
+    assert.doesNotMatch(html, /待检查|待测试|开始验收|跳过功能验收/)
+    // 同一份历史状态在接口详情里只有五步，不能出现页面验收或把缺失单测说成通过。
+    const api = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props, subject: '接口' }))
+    const apiSteps = api.match(/<li .*?<\/li>/g)!
+    assert.equal(apiSteps.length, 5)
+    assert.match(apiSteps[0], /无记录/)
+    assert.match(apiSteps[3], unitTestStatus === 'skipped' ? /已跳过/ : unitTestStatus ? /已完成/ : /无记录/)
+    assert.match(apiSteps[4], /已完成/)
+    assert.doesNotMatch(api, /页面开发|功能验收|待检查|待测试/)
+    const live = renderToStaticMarkup(createElement(PageDevelopmentFlow, { ...props, runtime: { stage: 'planning' } }))
+    assert.match(live, /正在生成/)
+    assert.doesNotMatch(live, /旧版开发进度|已跳过/)
+  }
+})
+
+// 映射门禁与历史停留位置同时展示，不能为旧草稿提供越过检查的确认按钮。
+test('旧版任务待确认或代码开发暂停时保留当前映射待办', () => {
+  for (const legacyProgress of [{ stage: 'planning', status: 'awaiting_confirmation' },
+    { stage: 'build', status: 'paused' }] as const) {
+    const flow = { stage: 'prerequisites', status: 'blocked', action: 'generate', legacyProgress } as const
+    const text = legacyProgress.stage === 'planning' ? /旧版已生成任务，尚未确认/ : /旧版代码开发已暂停/
+    const outline = outlineArtifact({ flow })
+    assert.equal(outline.progress.label, '进行中')
+    assert.match(outline.detail, text)
+    const html = renderToStaticMarkup(createElement(PageDevelopmentFlow, { flow, onAction: () => undefined }))
+    assert.match(html, text)
+    assert.match(html, /继续前需先处理当前字段映射/)
+    assert.doesNotMatch(html, /确认并执行任务|正在开发|继续开发/)
+  }
+})
 
 test('确认是生成任务内部状态，页面在单测前新增功能验收，主流程提供调整和确认', () => {
   const html = renderToStaticMarkup(

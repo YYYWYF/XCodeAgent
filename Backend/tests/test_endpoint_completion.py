@@ -1,12 +1,14 @@
 """验证页面和独立 API 两种开发方式的证据归属与详情回读。"""
 
 from copy import deepcopy
+from unittest.mock import patch
 
 from app.graph.nodes.lifecycle import test_phase_confirmation
 from app.services.application_lifecycle import load_application_lifecycle, start_workbench_execution, write_application_lifecycle
+from app.services.development_outline import development_outline
 from app.services.development_stage_status import record_development_node_status
 from app.services.endpoint_artifact_overview import endpoint_artifact_overview
-from app.services.page_development_files import completed_page_build, page_scope
+from app.services.page_development_files import OutlineFiles, completed_page_build, page_scope
 from app.services.page_development_request import page_development_inputs
 from app.workspace.task_documents import (
     build_task_plan_sha256, write_build_execution_record, write_build_run_task_plan_json,
@@ -110,9 +112,32 @@ class EndpointCompletionTests(PageApiWorkspace):
         self.assertEqual(detail["flow"]["stage"], "completed")
         self.assertEqual(detail["progress"]["unitTestStatus"], "skipped")
         self.assertEqual(detail["buildExecutionRunId"], "page-build")
+        row = next(row for row in development_outline(str(self.workspace)) if row["target"].get("endpointId") == "get")
+        self.assertEqual(row["flow"], detail["flow"])
         self.assertEqual(path.read_bytes(), before)
         page_development_inputs(str(self.workspace), {"apiContractId": "api", "endpointId": "get", "action": "restart"})
         self.assertEqual(self.detail()["flow"]["stage"], "prerequisites")
+
+    def test_restart_source_page_keeps_verified_api_tasks(self):
+        """旧页面重做后已随页完成的接口仍各自保留任务，独立重做其中之一不影响另一个。"""
+        self.legacy()
+        targets = {(None, "one"), ("api", "get"), ("api", "save")}
+        # 仅指定夹具属于旧 JSON，实际执行、任务归属、生命周期与重新开发标记均读写磁盘。
+        with patch.object(OutlineFiles, "legacy_targets", targets):
+            page_development_inputs(str(self.workspace), {"action": "restart", "pageId": "one"})
+            rows = {item["target"].get("endpointId"): item["flow"] for item in development_outline(str(self.workspace))}
+            self.assertEqual(rows[None]["stage"], "prerequisites")
+            for key in ("get", "save"):
+                detail = self.detail(key)
+                self.assertEqual(rows[key]["stage"], "completed")
+                self.assertEqual(detail["buildExecutionRunId"], "page-build")
+                self.assertEqual(detail["progress"]["unitTestStatus"], "skipped")
+                self.assertFalse(any(task["retryable"] for task in detail["tasks"]))
+            self.assertNotEqual(rows["other"]["stage"], "completed")
+            page_development_inputs(str(self.workspace), {"apiContractId": "api", "endpointId": "get", "action": "restart"})
+            self.assertEqual(self.detail()["flow"]["stage"], "prerequisites")
+            self.assertFalse(self.detail()["tasks"])
+            self.assertEqual(self.detail("save")["flow"]["stage"], "completed")
 
     def test_missing_bound_record_cannot_use_another_execution(self):
         """同一页面有另一份成功记录也不能替代已登记但丢失的原记录。"""

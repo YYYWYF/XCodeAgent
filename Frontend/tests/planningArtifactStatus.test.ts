@@ -551,7 +551,9 @@ test('旧 JSON、单项升级、草稿与新版缺件分开判断', async () => 
     const initial = await readWorkbenchPlanningArtifacts(workspaceRoot)
     assert.deepEqual(initial.productPlan?.pages, pages)
     assert.deepEqual(initial.technicalPlan, technical)
+    assert.deepEqual(initial.catalogIssues, [])
     assert.deepEqual([...initial.invalid, ...initial.missing], [])
+    assert.deepEqual((await fs.readdir(plans)).sort(), ['product-plan.json', 'technical-plan.json'])
     assert.deepEqual(await fs.readdir(specs), ['requirement-spec.json'])
     await writeWorkbenchPlans(workspaceRoot)
     const index = await fs.readFile(techPath)
@@ -566,5 +568,40 @@ test('旧 JSON、单项升级、草稿与新版缺件分开判断', async () => 
     assert.equal(broken.productPlan, undefined)
     assert.equal(broken.technicalPlan, undefined)
     assert.ok(broken.missing.includes('specs/product.md'))
+  })
+})
+
+/** 旧版草稿只供浏览，带原文摘要的索引丢失 Markdown 时不能当作旧版或退回正式版。 */
+test('技术规划旧草稿保留接口目录，新版缺件和损坏的旧稿仍报告错误', async () => {
+  await withTemporaryWorkspace(async (workspaceRoot) => {
+    await writeWorkbenchPlans(workspaceRoot)
+    const draft = path.join(workspaceRoot, '.devagentstudio/drafts/plans/technical-plan.json')
+    await fs.mkdir(path.dirname(draft), { recursive: true })
+    const endpoint = { id: 'list', name: '查询记录', path: '/records' }
+    const plan = {
+      artifact_type: 'technical-plan', confirmation_status: 'pending_user_confirmation',
+      architecture: {}, pages: [{ pageId: 'help' }], entities: [],
+      api_contracts: [{ id: 'records', name: '记录', endpoints: [endpoint] }]
+    }
+    const content = JSON.stringify(plan, null, 2).replace(/\n/g, '\r\n')
+    await fs.writeFile(draft, content, 'utf8')
+    const pending = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.deepEqual(pending.technicalPlan, plan)
+    assert.deepEqual(pending.catalogIssues, [])
+    assert.deepEqual(pending.invalid, ['drafts/plans/technical-plan.json'])
+    assert.equal(await fs.readFile(draft, 'utf8'), content)
+    for (const change of [
+      { confirmation_status: 'confirmed' }, { architecture: null },
+      { api_contracts: [{ id: 'records', endpoints: [endpoint, endpoint] }] }
+    ]) {
+      await fs.writeFile(draft, JSON.stringify({ ...plan, ...change }))
+      const broken = await readWorkbenchPlanningArtifacts(workspaceRoot)
+      assert.equal(broken.technicalPlan, undefined)
+      assert.deepEqual(broken.catalogIssues, [{ source: 'technical', reason: 'invalid' }])
+    }
+    await fs.writeFile(draft, JSON.stringify({ ...plan, sourceSha256: '0'.repeat(64) }))
+    const missing = await readWorkbenchPlanningArtifacts(workspaceRoot)
+    assert.equal(missing.technicalPlan, undefined)
+    assert.deepEqual(missing.catalogIssues, [{ source: 'technical', reason: 'missing' }])
   })
 })
