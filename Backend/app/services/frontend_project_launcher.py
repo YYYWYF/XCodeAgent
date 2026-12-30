@@ -6,6 +6,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -821,9 +822,37 @@ def _resolve_reachable_preview_url(
     return None
 
 
-def _preview_is_ready(preview_url: str) -> bool:
-    """对单个本地预览地址执行一次 HTTP 探测，2xx-4xx 均视为服务已监听。"""
+def _localhost_prefers_unreachable_ipv6(preview_url: str) -> bool:
+    """检查 localhost 是否优先解析为不可达的 IPv6 地址，避免 urllib 静默回退 IPv4 掩盖不一致。"""
 
+    try:
+        parsed = urlsplit(preview_url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in {"http", "https"} or (parsed.hostname or "").lower() != "localhost":
+        return False
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo("localhost", port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos or infos[0][0] != socket.AF_INET6:
+        return False
+    family, socktype, proto, _canonname, sockaddr = infos[0]
+    try:
+        with socket.socket(family, socktype, proto) as sock:
+            sock.settimeout(0.5)
+            sock.connect(sockaddr)
+        return False
+    except OSError:
+        return True
+
+
+def _preview_is_ready(preview_url: str) -> bool:
+    """对单个本地预览地址执行一次 HTTP 探测；若 localhost 优先解析到不可达 IPv6 则判定不可达以触发 127.0.0.1 回退。"""
+
+    if _localhost_prefers_unreachable_ipv6(preview_url):
+        return False
     try:
         with urlopen(preview_url, timeout=2) as response:
             return 200 <= response.status < 500

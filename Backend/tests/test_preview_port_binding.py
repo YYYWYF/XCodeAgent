@@ -1,5 +1,6 @@
 """预览端口必须来自当前应用启动日志，不能误用其他应用的 HTTP 响应。"""
 
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ from app.services.frontend_project_launcher import (
     _dev_server_log_is_ready,
     _dev_server_stderr_is_fatal,
     _loopback_fallback_url,
+    _preview_is_ready,
     _resolve_actual_preview_url,
     _resolve_reachable_preview_url,
     _reuse_ready_server,
@@ -356,3 +358,61 @@ class PreviewPortBindingTests(unittest.TestCase):
             patch("app.services.revision_preview._preview_is_ready", side_effect=only_ipv4),
         ):
             self.assertEqual(_await_revision_preview_url(revision_runtime), "http://127.0.0.1:3001")
+
+    def test_ipv6_first_localhost_refused_forces_fallback_to_127_0_0_1(self) -> None:
+        """localhost 优先解析为 ::1 且 ::1 拒绝连接时，即使 urllib 本可静默回退 IPv4 也应切换为 127.0.0.1。"""
+
+        dual_stack_ipv6_first = [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 80, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80)),
+        ]
+
+        class OkResponse:
+            """模拟返回 HTTP 200 的上下文响应对象。"""
+
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        class RefusedSocket:
+            """模拟直连 ::1 收到 ConnectionRefusedError 的套接字。"""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def settimeout(self, _timeout: float) -> None:
+                return None
+
+            def connect(self, _address) -> None:
+                raise ConnectionRefusedError("Connection refused")
+
+        with (
+            patch("app.services.frontend_project_launcher.socket.getaddrinfo", return_value=dual_stack_ipv6_first),
+            patch("app.services.frontend_project_launcher.socket.socket", return_value=RefusedSocket()),
+            patch("app.services.frontend_project_launcher.urlopen", return_value=OkResponse()) as mock_urlopen,
+        ):
+            self.assertFalse(_preview_is_ready("http://localhost:80"))
+            mock_urlopen.assert_not_called()
+            self.assertEqual(_resolve_reachable_preview_url("http://localhost:80"), "http://127.0.0.1:80")
+            mock_urlopen.assert_called_once_with("http://127.0.0.1:80", timeout=2)
+
+        class ConnectedSocket(RefusedSocket):
+            """模拟 ::1 已正常监听、直连成功的套接字。"""
+
+            def connect(self, _address) -> None:
+                return None
+
+        with (
+            patch("app.services.frontend_project_launcher.socket.getaddrinfo", return_value=dual_stack_ipv6_first),
+            patch("app.services.frontend_project_launcher.socket.socket", return_value=ConnectedSocket()),
+            patch("app.services.frontend_project_launcher.urlopen", return_value=OkResponse()) as mock_urlopen,
+        ):
+            self.assertEqual(_resolve_reachable_preview_url("http://localhost:80"), "http://localhost:80")
+            mock_urlopen.assert_called_once_with("http://localhost:80", timeout=2)
