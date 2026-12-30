@@ -18,3 +18,5 @@ __pycache__/
 .pnpm-store/
 node_modules/
 .vscode/
+.evaluation/
+**/.evaluation/

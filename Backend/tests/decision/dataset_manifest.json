@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "frozen_total_cases": 200,
+  "fault_injection_cases": 10,
+  "dataset_sha256": "a90f2610d88735759bb055089587aaa13ec2ec4058bfaa3c1f7ac7a8f26be687",
+  "fault_injection_sha256": "0ad6405bcc429de983c329e91dda15ba4ada4f7b88374820d0b6e19ecdbc495e",
+  "category_counts": {
+    "app_config": 25,
+    "business_permission": 35,
+    "mixed_intent": 30,
+    "requirement_ui": 30,
+    "technical_planning": 25,
+    "workbench": 35,
+    "boundary": 20
+  },
+  "scene_counts": {
+    "access_control": 41,
+    "config_prerequisite": 38,
+    "revision_routing": 11,
+    "requirements_auth_evidence": 7,
+    "workbench": 41,
+    "design_conversation": 34,
+    "technical_planning": 28
+  },
+  "split_counts": {
+    "dev": 142,
+    "holdout": 58
+  },
+  "semantic_group_isolation_verified": true,
+  "dev_semantic_groups": 94,
+  "holdout_semantic_groups": 54,
+  "files": {
+    "cases/01_app_config.jsonl": {
+      "count": 25,
+      "sha256": "5253c921d2a6ddcb5c5d73a26d3ad0f5f32fc592cb41a0a4bdcfb3415e443957"
+    },
+    "cases/02_business_permission.jsonl": {
+      "count": 35,
+      "sha256": "42975783d75c4d65360ddf4a555c33aba760259ab216bbc81d288cd8b99708d7"
+    },
+    "cases/03_mixed_intent.jsonl": {
+      "count": 30,
+      "sha256": "fdd8d899db10135ef52bfba53a9e2ad43e5af15bceb3300fa440bf214d2eef6a"
+    },
+    "cases/04_requirement_ui.jsonl": {
+      "count": 30,
+      "sha256": "0a30ca1712ea44a5499840de07e134cb8e6640aa081b90db7f715cba5a5db59d"
+    },
+    "cases/05_technical_planning.jsonl": {
+      "count": 25,
+      "sha256": "00a30dfc48b35a69e1826e7280b1fcf36b1ce626b0c043e703ec9eda37769146"
+    },
+    "cases/06_workbench.jsonl": {
+      "count": 35,
+      "sha256": "fc5374ba7ee56c589d86f2b1ec3db3343128a6076312d9f58ff93962a8d2814c"
+    },
+    "cases/07_boundary.jsonl": {
+      "count": 20,
+      "sha256": "4d091ad7401ef5ca0e07b9809cb8c1271e38036c00b61a3e408fb556bf4ece15"
+    }
+  },
+  "fault_file": {
+    "path": "cases/fault_injection.jsonl",
+    "count": 10,
+    "sha256": "0ad6405bcc429de983c329e91dda15ba4ada4f7b88374820d0b6e19ecdbc495e"
+  }
+}
