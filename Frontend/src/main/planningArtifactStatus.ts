@@ -2,6 +2,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { WORKSPACE_ARTIFACT_DIR_NAME } from './branding'
+import { endpointMappingFile, validMappingValue } from './endpointMappingFiles'
+import { staticFieldTypes } from '../shared/staticFieldTypes'
 
 export const ENDPOINT_API_DESIGN_SCHEMA_VERSION = 'endpoint-field-mapping.v7'
 
@@ -91,7 +93,7 @@ function statusOperatorCompatible(operator: string, endpointType: unknown, sourc
 }
 
 /** 校验当前版映射中的来源和多行业务处理，避免手工残缺产物误判为已确认。 */
-function endpointFieldMappingsMatchCurrentContract(design: Record<string, unknown>): boolean {
+function endpointFieldMappingsMatchCurrentContract(design: Record<string, unknown>, legacy: boolean): boolean {
   /** 把未知输入收敛为普通对象。 */
   const record = (value: unknown): Record<string, unknown> | null =>
     Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -103,6 +105,14 @@ function endpointFieldMappingsMatchCurrentContract(design: Record<string, unknow
   if (!writes) return false
   if ('databaseConditions' in design) return false
   const operation = String(design.databaseOperation || '')
+  const isStatic = record(design.sourceBinding)?.sourceType === 'static'
+  if (!isStatic && design.staticData != null) return false
+  if (isStatic && (operation || writes.length || design.databaseQuery || design.implementationDescription ||
+      ['externalApiBindings', 'databaseJoins', 'sourceSnapshots'].some((key) => {
+        const rows = design[key]
+        return Array.isArray(rows) && rows.length > 0
+      }))) return false
+  const staticTypes = isStatic ? staticFieldTypes(design.staticData) : undefined
   const query = record(design.databaseQuery)
   const queryItems = query?.items
   if (design.databaseQuery !== undefined && (!query || !['and', 'or'].includes(String(query.join)) || !Array.isArray(queryItems) || !queryItems.length)) return false
@@ -165,6 +175,14 @@ function endpointFieldMappingsMatchCurrentContract(design: Record<string, unknow
     if (keys.has(key)) return false
     keys.add(key)
     const mappingType = String(mapping.mappingType || '')
+    // 旧版静态直接映射已由静态数据路径校验保证字段存在，不推测省略或默认值规则。
+    if ('defaultValue' in mapping || ('missingBehavior' in mapping &&
+        !(legacy && isStatic && mappingType === 'source_mapping' &&
+          mapping.processingType === 'direct' && mapping.missingBehavior === 'error'))) return false
+    if (mappingType === 'value_mapping') {
+      if ('sourceFields' in mapping || 'processingType' in mapping || !validMappingValue(record(mapping.right))) return false
+      continue
+    }
     if (mappingType === 'unconfigured') return false
     if (mappingType === 'business_description') {
       if (typeof mapping.businessDescription !== 'string' || !mapping.businessDescription.trim() || mapping.businessDescription.length > 2000) return false
@@ -183,6 +201,13 @@ function endpointFieldMappingsMatchCurrentContract(design: Record<string, unknow
     const sourceKeys = new Set<string>()
     for (const rawSource of sources) {
       const sourceField = record(rawSource)
+      if (staticTypes) {
+        if (sourceField?.sourceType !== 'static' || typeof sourceField.path !== 'string' ||
+            !Object.hasOwn(staticTypes, sourceField.path) || staticTypes[sourceField.path] !== sourceField.type) return false
+        if (processing === 'direct' && (sourceField.path.split('[]').length !== pathValue.split('[]').length ||
+            (sourceField.type === 'number' && endpoint.type === 'integer'))) return false
+        continue
+      }
       if (!sourceField || !['database', 'external_api'].includes(String(sourceField.sourceType || ''))) return false
       const fields = sourceField.sourceType === 'database' ? ['sourceType', 'sourceId', 'schema', 'table', 'column', 'usage'] : ['sourceType', 'sourceId', 'directoryId', 'operationId', 'section', 'path']
       const sourceKey = JSON.stringify(fields.map((field) => sourceField[field]))
@@ -220,27 +245,16 @@ function endpointFieldMappingsMatchCurrentContract(design: Record<string, unknow
 }
 
 
-/** 判断一个正式产物文件是否存在，用于区分初始 pending 与残缺 stale。 */
-async function endpointArtifactFileExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.access(filePath)
-    return true
-  } catch {
-    return false
-  }
-}
-
 /** 严格校验 API 设计 JSON、确认状态、目标标识和当前 TechnicalPlan 指纹。 */
 export async function endpointDesignDocumentStatus(
   workspaceRoot: string,
   apiContractId: string,
   endpointId: string
 ): Promise<EndpointDesignDocumentStatus> {
-  const jsonPath = endpointDesignJsonPath(workspaceRoot, apiContractId, endpointId)
-  if (!await endpointArtifactFileExists(jsonPath)) {
-    return { designed: false, status: 'pending', reason: '缺少当前版 API 设计产物。' }
-  }
   try {
+    const current = endpointDesignJsonPath(workspaceRoot, apiContractId, endpointId)
+    const jsonPath = await endpointMappingFile(workspaceRoot, current, apiContractId, endpointId)
+    if (!jsonPath) return { designed: false, status: 'pending', reason: '缺少当前版 API 设计产物。' }
     const [jsonText, technicalPlan] = await Promise.all([
       fs.readFile(jsonPath, 'utf8'),
       fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, 'plans', 'technical-plan.json'))
@@ -258,7 +272,7 @@ export async function endpointDesignDocumentStatus(
       (item) => item.artifactKey === 'technical-plan'
     )
     const technicalSha256 = createHash('sha256').update(technicalPlan).digest('hex')
-    const mappingsValid = endpointFieldMappingsMatchCurrentContract(design)
+    const mappingsValid = endpointFieldMappingsMatchCurrentContract(design, jsonPath !== current)
     // Endpoint 实现描述是可选指导；只有存在时才校验文本类型和长度。
     const implementationDescription = design.implementationDescription
     const implementationDescriptionValid =

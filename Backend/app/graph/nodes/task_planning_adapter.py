@@ -570,6 +570,11 @@ async def _prepare_planning_context(state, settings, policy, *, recovery_source_
                 clarification = context.get("clarification") or {}
                 progress.failed(ValueError(clarification.get("message") or "详细设计上下文未通过前置检查"))
             return context
+        # 已通过检查的目标可能直接从工作区扫描进入规划，复用本轮实际加载的接口范围。
+        if context.scope.get("type") in {"page", "endpoint"}:
+            from app.services.endpoint_design_upgrade import upgrade_endpoint_designs
+            upgrade_endpoint_designs(context.workspace, context.project_plan,
+                ((item["apiContractId"], item["endpointId"]) for item in context.build_context.get("endpoint_designs", [])))
         recovered = _recover_design_context(
             state, context, recovery_source_workflow_run_id, recovery_interrupted, workspace_resume,
         )

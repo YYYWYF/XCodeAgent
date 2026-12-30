@@ -291,4 +291,8 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
                 else:
                     _replace(target, originals[target])
             raise
+        # 只有新迭代正式规划发布成功后，才可按新契约复核上轮的映射。草稿不触碰正式文件。
+        if is_formal_confirmed and (path.parents[1] / "endpoint-design-carryover.json").is_file():
+            from app.services.endpoint_design_upgrade import upgrade_inherited_designs
+            upgrade_inherited_designs(path.parents[2], document.plan)
         return document

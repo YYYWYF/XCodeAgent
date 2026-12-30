@@ -28,6 +28,8 @@ from typing import Any
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.repository_branch import read_workspace_branch_name
+from app.workspace.endpoint_design_documents import endpoint_design_stem
+from app.workspace.legacy_endpoint_designs import check_mapping_path, legacy_name
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -50,7 +52,7 @@ def read_endpoint_design_carryover(workspace: str | Path) -> dict[str, str]:
 
     try:
         payload = json.loads(endpoint_design_carryover_path(workspace).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
     files = payload.get("files") if isinstance(payload, dict) else None
     if not isinstance(files, dict):
@@ -95,10 +97,25 @@ def write_endpoint_design_carryover(
         logger.exception("endpoint_design_carryover_persist_failed")
 
 
+def _superseded(directory: Path, name: str, content: str, files: dict[str, str]) -> bool:
+    """上一轮若同时留有新旧副本，只交接和恢复同一接口的新版，避免旧配置再次生效。"""
+    try:
+        raw = json.loads(content)
+    except ValueError:
+        return False
+    if not isinstance(raw, dict):
+        return False
+    group, key = raw.get("apiContractId"), raw.get("endpointId")
+    if not isinstance(group, str) or not isinstance(key, str) or name != legacy_name(group, key):
+        return False
+    current = endpoint_design_stem(group, key) + ".json"
+    return current in files or (directory / current).exists() or (directory / current).is_symlink()
+
+
 def collect_endpoint_design_files(devagentstudio_dir: Path) -> dict[str, str]:
     """读取当前目录下全部非空 JSON 映射产物，供新一轮恢复。"""
 
-    directory = devagentstudio_dir / ENDPOINT_DESIGN_DIR_RELATIVE
+    directory = devagentstudio_dir.parent.resolve() / devagentstudio_dir.name / ENDPOINT_DESIGN_DIR_RELATIVE
     if not directory.is_dir():
         return {}
     result: dict[str, str] = {}
@@ -106,10 +123,11 @@ def collect_endpoint_design_files(devagentstudio_dir: Path) -> dict[str, str]:
         if not entry.is_file() or entry.suffix != ".json":
             continue
         try:
+            check_mapping_path(entry)
             content = entry.read_text(encoding="utf-8")
-            if content.strip():
+            if content.strip() and not _superseded(directory, entry.name, content, result):
                 result[entry.name] = content
-        except (OSError, UnicodeError):
+        except (OSError, ValueError):
             logger.warning("endpoint_design_carryover_read_failed: %s", entry.name)
     return result
 
@@ -127,12 +145,14 @@ def restore_endpoint_design_files(workspace: str | Path) -> int:
     restored = 0
     for name, content in files.items():
         target = directory / name
-        if target.exists():
+        if (Path(name).name != name or "/" in name or "\\" in name or target.exists()
+                or _superseded(directory, name, content, files)):
             continue
         try:
+            check_mapping_path(target)
             directory.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             restored += 1
-        except OSError:
+        except (OSError, ValueError):
             logger.exception("endpoint_design_carryover_restore_failed: %s", name)
     return restored

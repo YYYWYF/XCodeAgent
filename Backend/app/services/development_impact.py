@@ -1,10 +1,13 @@
 """只比较目标实际承担的开发要求，页面只接收对外接口的影响。"""
 
+import json
+
 from app.domain.api_design import EndpointApiDesign
 from app.services.api_design_fingerprint import api_design_content
 from app.services.development_plan_comparison import _digest, endpoint_content, page_dependencies, plan_content
 from app.services.endpoint_design_carryover import read_endpoint_design_carryover
 from app.workspace.endpoint_design_documents import endpoint_design_path, read_endpoint_design
+from app.workspace.legacy_endpoint_designs import legacy_name, legacy_payload, mapping_read_path
 
 
 def _mapping(workspace, plan, group, endpoint, carried):
@@ -15,12 +18,16 @@ def _mapping(workspace, plan, group, endpoint, carried):
     path = endpoint_design_path(workspace, *pair)
     try:
         if carried is not None:
-            if path.name not in carried:
-                return None
-            model = EndpointApiDesign.model_validate_json(carried[path.name])
+            if path.name in carried:
+                model = EndpointApiDesign.model_validate_json(carried[path.name])
+            else:
+                name = legacy_name(*pair)
+                if not name or name not in carried:
+                    return None
+                model = EndpointApiDesign.model_validate(legacy_payload(json.loads(carried[name]), *pair))
             design = model.model_dump(mode="json", by_alias=True, exclude_none=True)
         else:
-            if not path.is_file():
+            if not mapping_read_path(path, *pair).is_file():
                 return None
             design = read_endpoint_design(workspace, *pair, require_current=False)
         if not design or (design["apiContractId"], design["endpointId"]) != pair:

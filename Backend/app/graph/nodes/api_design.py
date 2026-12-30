@@ -96,6 +96,10 @@ def api_design_readiness_gate(state: ProjectState) -> dict[str, Any]:
     if readiness["ready"]:
         if target_type == "application":
             return development_target_selection(readiness)
+        # 只有用户选中的页面或接口实际进入开发时才升级，目录、概览和应用级检查始终只读。
+        from app.services.endpoint_design_upgrade import upgrade_endpoint_designs
+        upgrade_endpoint_designs(workspace, project_plan,
+                                 ((item["api_contract_id"], item["endpoint_id"]) for item in readiness["api_designs"]))
         return {
             "phase": "api_design_readiness_gate",
             "status": "completed",

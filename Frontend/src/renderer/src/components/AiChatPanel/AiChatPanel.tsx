@@ -189,6 +189,7 @@ import { useElementModification } from './hooks/useElementModification'
 import { isModificationSession, modificationArtifact, modificationTitle } from '../../../../shared/modificationSession'
 import { confirmWorkspaceAction } from '../workspaceDialogs'
 import { useDevelopmentArtifactDetail } from './hooks/useDevelopmentArtifactDetail'
+import { useEndpointDesignDetail } from './hooks/useEndpointDesignDetail'
 import { useCodeReviewReportPanel } from './hooks/useCodeReviewReportPanel'
 import { useTestReportPanel } from './hooks/useTestReportPanel'
 import TestReportDocument from './components/TestReportDocument'
@@ -3323,7 +3324,16 @@ export default function AiChatPanel({
       }
     )
   }, [activeDetailTarget, developmentPlanningEntities])
-  const mappingAwaitingCheck = activeApiEndpointOption?.endpoint.detailPlanStatus === 'awaiting_check'
+  // 旧映射关联的整份技术规划可能已经更新。只核对用户选中的接口，不批量请求其他映射。
+  const waitingMapping = activeApiEndpointOption?.endpoint.detailPlanStatus === 'awaiting_check'
+    && activeApiEndpointOption.endpoint.changeStatus !== 'deleted' ? activeApiEndpointOption : undefined
+  const checkedMapping = useEndpointDesignDetail(application.workspaceRoot, waitingMapping, apiDesignRefreshKey)
+  const checked = waitingMapping && !checkedMapping.loading && !checkedMapping.error &&
+    checkedMapping.detail?.apiContractId === waitingMapping.apiContractId &&
+    checkedMapping.detail.endpointId === waitingMapping.endpointId ? checkedMapping.detail : undefined
+  const mappingAwaitingCheck = waitingMapping && !checked
+  const mappingConfigured = checked?.designed ?? Boolean(
+    activeApiEndpointOption?.endpoint.designed || activeApiEndpointOption?.endpoint.hasDetailPlan)
   const activeHeaderTarget =
     activeDetailTarget.type === 'entity'
       ? {
@@ -3352,8 +3362,7 @@ export default function AiChatPanel({
             keyFeatures: [
               `Method：${activeApiEndpointOption?.endpoint.method || activeApiEndpoint.label.split(' ')[0] || 'API'}`,
               `Contract：${activeApiEndpointOption?.contract.label || activeApiEndpoint.apiContractId}`,
-              mappingAwaitingCheck ? '状态：映射待检测' : activeApiEndpointOption?.endpoint.designed ||
-              activeApiEndpointOption?.endpoint.hasDetailPlan
+              mappingAwaitingCheck ? '状态：映射待检测' : mappingConfigured
                 ? '状态：已设计'
                 : '状态：待设计'
             ]
@@ -3373,10 +3382,7 @@ export default function AiChatPanel({
     activeDetailTarget.type === 'entity'
       ? Boolean(activeEntityOption?.designed || activeEntityOption?.hasDetailPlan)
       : activeApiEndpoint
-        ? Boolean(
-          activeApiEndpointOption?.endpoint.designed ||
-          activeApiEndpointOption?.endpoint.hasDetailPlan
-        )
+        ? mappingConfigured
         : Boolean(activePageOption?.designed || activePageOption?.hasDetailPlan),
     activeDetailTarget.type === 'entity'
       ? []

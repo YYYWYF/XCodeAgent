@@ -6,6 +6,7 @@ from app.branding import WORKSPACE_ARTIFACT_DIR
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ from uuid import uuid4
 from app.domain.api_design import API_DESIGN_SCHEMA_VERSION, EndpointApiDesign
 from app.services.artifact_invalidation import canonical_sha256
 from app.services.api_design_mapping_rules import endpoint_change_reason
+from app.workspace.legacy_endpoint_designs import (
+    check_mapping_path, legacy_payload, mapping_read_path, previous_mapping, retire_mapping,
+)
 
 
 def endpoint_design_stem(api_contract_id: str, endpoint_id: str) -> str:
@@ -138,6 +142,8 @@ def _referenced_schema_names(endpoint: dict[str, Any], schemas: dict[str, Any]) 
 def write_endpoint_design(
     workspace_root: str | Path,
     design: EndpointApiDesign,
+    *,
+    upgrading: bytes | None = None,
 ) -> dict[str, str]:
     """原子写入当前版 API 设计 JSON，并返回产物路径与哈希。"""
 
@@ -146,10 +152,30 @@ def write_endpoint_design(
         design.api_contract_id,
         design.endpoint_id,
     )
-    json_path.parent.mkdir(parents=True, exist_ok=True)
+    from app.workspace.technical_plan_documents import LOCK
+
     payload = design.model_dump(mode="json", by_alias=True, exclude_none=True)
     json_content = f"{json.dumps(payload, ensure_ascii=False, indent=2)}\n"
-    _write_text_atomically(json_path, json_content)
+    with LOCK:
+        check_mapping_path(json_path)
+        previous = previous_mapping(json_path, design.api_contract_id, design.endpoint_id)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        if upgrading is None:
+            _write_text_atomically(json_path, json_content)
+        else:
+            if not previous or previous[1] != upgrading:
+                raise ValueError("原接口映射已变化，暂不升级。")
+            # 自动升级不能覆盖另一进程刚保存的新版。Windows 的 rename 不覆盖，POSIX 用独占硬链接发布。
+            temporary = _prepare_text_file(json_path, json_content)
+            try:
+                if os.name == "nt":
+                    temporary.rename(json_path)
+                else:
+                    json_path.hardlink_to(temporary)
+            finally:
+                temporary.unlink(missing_ok=True)
+        if previous:
+            retire_mapping(previous, json_path, json_content.encode("utf-8"))
     return {
         "json_path": str(json_path),
         "sha256": hashlib.sha256(json_content.encode("utf-8")).hexdigest(),
@@ -170,10 +196,13 @@ def read_endpoint_design(
         api_contract_id,
         endpoint_id,
     )
-    if not json_path.is_file():
-        return None
     try:
-        raw = json.loads(json_path.read_text(encoding="utf-8"))
+        source = mapping_read_path(json_path, api_contract_id, endpoint_id)
+        if not source.is_file():
+            return None
+        raw = json.loads(source.read_text(encoding="utf-8"))
+        if source != json_path:
+            raw = legacy_payload(raw, api_contract_id, endpoint_id)
         design = EndpointApiDesign.model_validate(raw)
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
         return None
@@ -247,13 +276,14 @@ def endpoint_design_status(
         api_contract_id,
         endpoint_id,
     )
-    if not json_path.is_file():
-        return {"status": "pending", "designed": False, "reason": "缺少当前版 API 设计产物。"}
     try:
-        raw = json.loads(json_path.read_text(encoding="utf-8"))
+        source = mapping_read_path(json_path, api_contract_id, endpoint_id)
+        if not source.is_file():
+            return {"status": "pending", "designed": False, "reason": "缺少当前版 API 设计产物。"}
+        raw = json.loads(source.read_text(encoding="utf-8"))
         if raw.get("schemaVersion") != API_DESIGN_SCHEMA_VERSION:
             return {"status": "stale", "designed": False, "reason": "API 设计需重新配置。"}
-    except (OSError, UnicodeError, json.JSONDecodeError, AttributeError):
+    except (OSError, ValueError, AttributeError):
         return {"status": "stale", "designed": False, "reason": "API 设计产物无法读取。"}
     design = read_endpoint_design(workspace_root, api_contract_id, endpoint_id, require_current=False)
     reason = _upstream_change_reason(workspace_root, design) if design else "字段映射格式无效，请重新配置。"
