@@ -1,4 +1,4 @@
-"""技术规划的 Markdown 原文与验收索引。所有读取均校验同一版原文，写入失败时整组回滚。"""
+"""技术规划按同版原文和索引校验，旧版完整 JSON 只读，写入失败时整组回滚。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from threading import RLock
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
 
+from app.workspace.legacy_planning import legacy_technical
 from app.workspace.prd_documents import _replace
 from app.workspace.technical_plan_source import parse_source, render_source
 from app.workspace.technical_plan_tables import table
@@ -29,6 +30,7 @@ class TechnicalDocument:
     index: dict
     plan: dict
     appendix: str = ""
+    legacy_digest: str = ""
 
     @property
     def markdown(self) -> str:
@@ -37,8 +39,8 @@ class TechnicalDocument:
 
     @property
     def digest(self) -> str:
-        """原文字节摘要同时用于编辑和确认时的并发校验。"""
-        return self.index["sourceSha256"]
+        """旧版以完整 JSON 的原始字节为准，新版沿用已核验的原文摘要。"""
+        return self.legacy_digest or self.index["sourceSha256"]
 
 
 def append_resource_review(source: str, resources: dict) -> str:
@@ -113,13 +115,16 @@ def _same_rules(expected: object, actual: object) -> bool:
 
 
 def read_technical(path: Path, *, index_bytes: bytes | None = None) -> TechnicalDocument:
-    """从原文解析业务内容，索引提供流程信息。缺少任一文件时不推断确认状态。"""
+    """先识别自包含的旧版 JSON，新版索引必须与原文共同校验。"""
     with LOCK:
         _validate_paths(path)
         try:
-            source = path.with_suffix(".md").read_bytes()
             raw = path.read_bytes() if index_bytes is None else index_bytes
             index = json.loads(raw, object_pairs_hook=_unique_keys, parse_constant=_reject_constant)
+            if legacy_technical(path, index):
+                # 保留旧版字段和确认状态，不反排 Markdown，也不改写项目文件。
+                return TechnicalDocument("", index, index, legacy_digest=sha256(raw).hexdigest())
+            source = path.with_suffix(".md").read_bytes()
             if not isinstance(index, dict) or not isinstance(index.get("sourceSha256"), str):
                 raise ValueError("技术规划验收索引格式无效。")
             digest = sha256(source).hexdigest()
@@ -127,6 +132,10 @@ def read_technical(path: Path, *, index_bytes: bytes | None = None) -> Technical
                 raise ValueError("技术规划原文与索引不一致，请重新审阅。")
             if path.parent.parent.name == "drafts" and index.get("confirmation_status") == "confirmed":
                 raise ValueError("技术规划草稿不能标记为已确认。")
+            if path.parent.parent.name == "drafts" and "legacyBaseSha256" in index:
+                formal = path.parents[2] / "plans" / path.name
+                if not index["legacyBaseSha256"] or read_technical(formal).legacy_digest != index["legacyBaseSha256"]:
+                    raise ValueError("旧版技术规划已变化，请重新生成草稿。")
             markdown = source.decode("utf-8")
             text, appendix = _split_markdown(markdown)
             plan = assemble(parse_source(text), workflow_state(index), index.get("authorization_manifest"))
@@ -163,7 +172,7 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
             if previous.digest != expected_source or (expected_plan is not None and previous.plan != expected_plan):
                 raise ValueError("技术规划草稿已更新，请重新打开当前版本。")
             if draft is not None:
-                text = previous.markdown
+                text = previous.markdown or None
         # 不涉及选源的正式修订只能沿用完全相同的接口；草稿与其他工件不携带正式目录。
         carried = None
         registry = path.with_name("application-tables.json")
@@ -180,7 +189,13 @@ def persist_technical(path: Path, plan: dict, *, text: str | None = None,
             if previous.appendix:
                 text = _split_markdown(original)[0].rstrip() + "\n" + previous.appendix
         document = prepare_technical(plan, text)
-        files = {path.with_suffix(".md"): document.markdown.encode("utf-8"), path: serialize_index(document.index)}
+        index = document.index
+        if path.parent.parent.name == "drafts" and path.name == "technical-plan.json":
+            # 旧版正式文件没有 Markdown，草稿单独绑定其原始字节，确认后不带入正式索引。
+            formal = path.parents[2] / "plans" / path.name
+            if formal.is_file() and not formal.with_suffix(".md").exists():
+                index = {**index, "legacyBaseSha256": read_technical(formal).legacy_digest}
+        files = {path.with_suffix(".md"): document.markdown.encode("utf-8"), path: serialize_index(index)}
         cleanup = [draft, draft.with_suffix(".md")] if draft and draft != path else []
         if cleanup:
             _validate_paths(draft)

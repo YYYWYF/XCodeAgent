@@ -26,7 +26,7 @@ import FeatureVerification from './FeatureVerification'
 import PageDevelopmentProcess from './PageDevelopmentProcess'
 import PageDevelopmentIssue, { currentDevelopmentIssue, developmentFlowAfterIssue, type DevelopmentIssue } from './PageDevelopmentIssue'
 
-import { ACTIONS, DELETION_STAGES, FAILURE_RECOVERY, STAGES, STATUS, awaitingModification, outdatedTaskPlan } from './pageDevelopmentFlowLabels'
+import { ACTIONS, DELETION_STAGES, FAILURE_RECOVERY, STAGES, STATUS, awaitingModification, legacyProgressText, outdatedTaskPlan } from './pageDevelopmentFlowLabels'
 import DevelopmentChanges from './DevelopmentChanges'
 import { hasVerificationResult, verificationStepResult } from './verificationStatus'
 
@@ -122,7 +122,11 @@ export default function PageDevelopmentFlow({
   const showUnitTestDecision = stage === 'unit_test' && flow.action === 'unit_test' &&
     flow.status === 'pending' && !unitTestFailed && Boolean(onUnitTestDecision)
   const unitTestLabel = frontendOnly ? '前端单元测试' : '单元测试'
-  const unitTestStatus = outdatedTaskPlan(flow) ? 'pending' : progress?.unitTestStatus || 'pending'
+  // 旧版未记录的步骤不补打完成勾。新一轮运行开始后，旧报告也不再参与显示。
+  const history = !runtime && !process && !deletion ? flow.legacyProgress : undefined
+  const historicalCompletion = history?.stage === 'completed' && stage === 'completed'
+  const unitTestStatus = historicalCompletion ? history.unitTestStatus || 'pending'
+    : outdatedTaskPlan(flow) ? 'pending' : progress?.unitTestStatus || 'pending'
   const recovery = flow.failureOrigin ? FAILURE_RECOVERY[flow.failureOrigin] : undefined
   const failureReason = (recovery && operationError) || flow.failureReason || operationError ||
     (unitTestFailed ? `${unitTestLabel}未通过或执行中断，请重试。` : undefined)
@@ -264,7 +268,7 @@ export default function PageDevelopmentFlow({
       <header className={cx('page-development-heading')}>
         <h3>
           <ApartmentOutlined />
-          {showChanges && flow.stage === 'completed' ? '上次开发进度' : '开发进度'}
+          {historicalCompletion ? '旧版开发进度' : showChanges && flow.stage === 'completed' ? '上次开发进度' : '开发进度'}
         </h3>
         {stage === 'feature_verification' && stopButton}
       </header>
@@ -292,9 +296,9 @@ export default function PageDevelopmentFlow({
             const failed = !executing && (saved === 'blocked' || saved === 'failed' || Boolean(deletion && active && failureReason))
             const savedText =
               saved === 'pending'
-                ? item.id === 'prerequisites'
-                  ? '待检查'
-                  : '待测试'
+                ? historicalCompletion ? '无记录'
+                  : item.id === 'prerequisites' ? '待检查'
+                  : history ? '未开始' : '待测试'
                 : saved === 'passed' || saved === 'completed'
                   ? '已完成'
                   : saved === 'skipped'
@@ -346,6 +350,8 @@ export default function PageDevelopmentFlow({
                       />
                       {status}
                     </>
+                  ) : history && history.stage === item.id && !historicalCompletion ? (
+                    '旧版' + STATUS[history.status]
                   ) : verification ? (
                     verification.label
                   ) : done ? (
@@ -358,6 +364,12 @@ export default function PageDevelopmentFlow({
             )
           })}
         </ol>
+        {history && !historicalCompletion && (
+          <p className={cx('page-development-notice')}>
+            <InfoCircleOutlined />
+            <span>{legacyProgressText(history)}。{stage === 'prerequisites' ? '继续前需先处理当前字段映射。' : '当前任务计划已不适用。'}</span>
+          </p>
+        )}
         {process?.verification ? (
           <FeatureVerification key={process.runId} workspace={processTarget?.workspaceRoot} {...process.verification} />
         ) : stage === 'feature_verification' && !process && !runtime && report && !flow.verificationSkipped ? (

@@ -49,12 +49,16 @@ function technicalCatalogText(plan: Record<string, unknown>, text: string): void
 
 /** 校验目录所需的当前数组和稳定标识，避免格式损坏被投影器悄悄转换为空目录。 */
 function validCatalog(plan: Record<string, unknown>, source: 'productPlan' | 'technicalPlan'): boolean {
+  const legacyTechnical = source === 'technicalPlan' && !('sourceSha256' in plan)
   /** 检查一组目录记录均为具有稳定标识的对象。 */
   const records = (value: unknown, id: string): value is Record<string, unknown>[] =>
     Array.isArray(value) && value.every((item) => item && typeof item === 'object' &&
-      !Array.isArray(item) && typeof item[id] === 'string' && item[id].trim())
+      !Array.isArray(item) && typeof item[id] === 'string' && item[id].trim()) &&
+    (!legacyTechnical || new Set(value.map((item) => item[id])).size === value.length)
   if (!records(plan.pages, 'pageId')) return false
   if (source === 'productPlan') return plan.pages.length > 0
+  if (legacyTechnical && (!plan.architecture || typeof plan.architecture !== 'object' ||
+    Array.isArray(plan.architecture))) return false
   return records(plan.entities, 'id') && records(plan.api_contracts, 'id') &&
     plan.api_contracts.every((contract) => records(contract.endpoints, 'id') &&
       contract.endpoints.every((endpoint) => typeof endpoint.path === 'string' && endpoint.path.trim()))
@@ -225,7 +229,7 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         continue
       }
       if ('target' in artifact && (!validCatalog(plan, artifact.target) ||
-        !['confirmed', 'pending_user_confirmation'].includes(String(plan.confirmation_status)))) {
+        (plan.confirmation_status !== 'confirmed' && plan.confirmation_status !== 'pending_user_confirmation'))) {
         result.invalid.push(relativePath)
         reportIssue('invalid')
         continue
@@ -234,9 +238,12 @@ export async function readWorkbenchPlanningArtifacts(workspaceRoot: string): Pro
         if (relativePath === artifact.draftRelativePath && plan.confirmation_status === 'confirmed') {
           throw new SyntaxError('技术规划草稿不能标记为已确认')
         }
-        const markdownPath = relativePath.replace(/\.json$/, '.md')
-        const markdown = await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, markdownPath), 'utf8')
-        technicalCatalogText(plan, markdown)
+        // 旧版完整 JSON 自带目录名称和说明。新版索引即使缺少原文也不能降级为旧版。
+        if ('sourceSha256' in plan) {
+          const markdownPath = relativePath.replace(/\.json$/, '.md')
+          const markdown = await fs.readFile(path.join(workspaceRoot, WORKSPACE_ARTIFACT_DIR_NAME, markdownPath), 'utf8')
+          technicalCatalogText(plan, markdown)
+        }
       }
       if ('target' in artifact && artifact.target === 'productPlan') {
         // 先核对原文指纹，再从同一条页面索引读取路由、标题和操作。

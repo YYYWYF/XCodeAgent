@@ -10,6 +10,7 @@ from app.services.build_failure_diagnosis import recovery_flow
 from app.services.build_plan_content import same_build_plan
 from app.services.build_context_resolver import resolve_confirmation_context
 from app.services.build_scheduler import resolve_execution_slice
+from app.services.legacy_page_restart import page_restart
 from app.services.task_input_freshness import task_covers_current_input
 from app.services.stage_execution_artifacts import _result_candidates, _read_result_object, _file_digest
 from app.services.template_reconcile.desired import is_frontend_only_workspace
@@ -28,12 +29,12 @@ def page_scope(page_id: str, api_contract_id: str | None = None) -> dict[str, st
             if api_contract_id else {"type": "page", "targetId": page_id})
 
 
-def page_unit_report(workspace: Path, page_id: str, plan: dict) -> dict | None:
-    """只读取绑定该页原 Build 计划和当前源码的单测报告，不借用其他页面结果。"""
+def page_unit_report(workspace: Path, page_id: str, plan: dict, api_contract_id: str | None = None) -> dict | None:
+    """只读取绑定当前页面或接口的原 Build 计划与当前源码的单测报告。"""
     report = _read_result_object(workspace / WORKSPACE_ARTIFACT_DIR / "reports/unit-test-report.json")
     context = (report or {}).get("artifact_context") or {}
     files = context.get("files")
-    if (not report or context.get("build_execution_scope") != page_scope(page_id)
+    if (not report or context.get("build_execution_scope") != page_scope(page_id, api_contract_id)
             or context.get("plan_sha256") != build_task_plan_sha256(plan)
             or not isinstance(files, dict)
             or not all(value and _file_digest(workspace, path) == value for path, value in files.items())):
@@ -44,9 +45,11 @@ def page_unit_report(workspace: Path, page_id: str, plan: dict) -> dict | None:
 TargetKey = tuple[str | None, str]
 
 
-def _latest_build_records(workspace: Path, targets: set[TargetKey]) -> Iterator[tuple[TargetKey, dict]]:
+def _latest_build_records(workspace: Path, targets: set[TargetKey], *,
+                          current_only: bool = True) -> Iterator[tuple[TargetKey, dict]]:
     """一次扫描各目标的最新执行，遇到未完成记录也不能继续借用更早的成功结果。"""
     pending = set(targets)
+    excluded: dict[TargetKey, frozenset[str]] = {}
     for path in _result_candidates(workspace / WORKSPACE_ARTIFACT_DIR / "plans/build-runs"):
         record = _read_result_object(path)
         if not record:
@@ -59,6 +62,17 @@ def _latest_build_records(workspace: Path, targets: set[TargetKey]) -> Iterator[
         key = (contract, page_id)
         if key not in pending or scope != page_scope(page_id, contract):
             continue
+        if current_only:
+            if key not in excluded:
+                try:
+                    restart = page_restart(workspace, page_id, contract)
+                except (OSError, ValueError):
+                    # 单项记录不可读时不借用旧执行，也不能让其他页面丢失进度。
+                    pending.remove(key)
+                    continue
+                excluded[key] = restart.build_run_ids if restart else frozenset()
+            if record.get("build_run_id") in excluded[key]:
+                continue
         pending.remove(key)
         yield key, record
         if not pending:
@@ -80,15 +94,16 @@ def _bound_build_plan(workspace: Path, record: dict) -> dict:
 class OutlineFiles:
     """仅在一次目录读取内共享项目文件，避免为每个页面和接口重新扫描执行记录。"""
 
-    def __init__(self, workspace: Path, targets: set[TargetKey]):
-        """记录本次目录的完整目标，按需加载文件。"""
+    def __init__(self, workspace: Path, targets: set[TargetKey], *, current_only: bool = True):
+        """目录只看当前轮次，固定随页完成的接口凭据时才允许查找上轮原始记录。"""
         self.workspace = workspace
         self.targets = targets
+        self.current_only = current_only
 
     @cached_property
     def records(self) -> dict[TargetKey, dict]:
         """按完整身份分别保留最新执行，页面和不同分组的同名接口互不覆盖。"""
-        return dict(_latest_build_records(self.workspace, self.targets))
+        return dict(_latest_build_records(self.workspace, self.targets, current_only=self.current_only))
 
     @cached_property
     def formal(self) -> dict | None:
@@ -106,12 +121,33 @@ class OutlineFiles:
         """只读取一次当前生成任务的中间进度。"""
         return load_planning_run({"workspace": str(self.workspace)})
 
+    @cached_property
+    def legacy_targets(self) -> set[TargetKey]:
+        """仅对已确认的旧 JSON 规划中的页面和接口展示历史步骤，整批目录只解析一次。"""
+        from app.workspace.legacy_planning import legacy_product
+        from app.workspace.prd_documents import read_prd
+        from app.workspace.technical_plan_documents import read_technical
+
+        root = self.workspace / WORKSPACE_ARTIFACT_DIR
+        if not legacy_product(root):
+            return set()
+        technical = read_technical(root / "plans/technical-plan.json")
+        if not technical.legacy_digest or technical.plan.get("confirmation_status") != "confirmed":
+            return set()
+        product = read_prd(root, max_file_bytes=16 * 1024 * 1024)
+        pages = {p["pageId"] for p in product.plan["pages"]} & {p["pageId"] for p in technical.plan["pages"]}
+        targets: set[TargetKey] = {(None, page_id) for page_id in pages}
+        targets.update((group["id"], endpoint["id"]) for group in technical.plan["api_contracts"]
+                       for endpoint in group["endpoints"])
+        return targets
+
 
 def page_build_record(workspace: Path, page_id: str, api_contract_id: str | None = None,
-                      *, outline: OutlineFiles | None = None) -> tuple[dict, dict] | None:
-    """读取完整产物目标最近已保存的 Build 结果与不可变计划。"""
+                      *, outline: OutlineFiles | None = None, current_only: bool = False) -> tuple[dict, dict] | None:
+    """当前开发只读本轮执行，接口历史归属和变更比较仍可取原始完成证据。"""
     key = (api_contract_id, page_id)
-    record = (outline or OutlineFiles(workspace, {key})).records.get(key)
+    records = outline.records if outline else dict(_latest_build_records(workspace, {key}, current_only=current_only))
+    record = records.get(key)
     return (record, _bound_build_plan(workspace, record)) if record else None
 
 
@@ -139,6 +175,9 @@ def page_generation_candidates(workspace: Path, page_id: str, api_contract_id: s
     state = {"workspace": str(workspace)}
     projection = outline.planning if outline else load_planning_run(state)
     if not projection or projection.get("build_execution_scope") != page_scope(page_id, api_contract_id):
+        return None
+    restart = page_restart(workspace, page_id, api_contract_id)
+    if restart and projection["planning_run_id"] == restart.planning_run_id:
         return None
     path = planning_interruption_path(state, projection["workflow_run_id"])
     if not path.is_file():
@@ -216,7 +255,8 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
                                          "draftDigest": identity.draft_digest}
         return {**step, "confirmation": confirmation}
     marker = lifecycle.extensions.get("planningResultLifecycle", {}) if lifecycle else {}
-    record = page_build_record(workspace, page_id, api_contract_id, outline=outline) if not complete else None
+    restart = page_restart(workspace, page_id, api_contract_id)
+    record = page_build_record(workspace, page_id, api_contract_id, outline=outline, current_only=True) if not complete else None
     build_complete = bool(record and record[0].get("execution_stage") == "finalized"
                           and ((record[0].get("progress") or {}).get("build_summary") or {}).get("status") == "completed")
     try:
@@ -233,8 +273,11 @@ def page_development_flow(workspace: Path, page_id: str, progress: dict | None, 
                 "completedUnits": len(candidates.candidates_by_unit)}
     abandoned = (marker.get("status") == "abandoned" and marker.get("buildExecutionScope") == scope
                  and marker.get("baseConfirmedPlanDigest") == (build_task_plan_sha256(formal) if formal else None))
-    if abandoned:
+    if abandoned and not (restart and prerequisite == "pending"):
         return {"stage": "planning", "status": "pending", "action": "generate"}
+    # 旧正式计划继续用于草稿基线核对，但不能变成新一轮已经确认的待执行任务。
+    if restart and formal and restart.replaces(formal):
+        formal = None
     if complete and progress.get("changeStatus") == "unavailable":
         return {"stage": "prerequisites", "status": "pending", "action": "redevelop"}
     # 页面验收和接口单测都从原执行继续。核对它实际使用的计划，不能拿后来别的目标的计划代替。
@@ -286,7 +329,8 @@ def completed_page_build(state: dict, node: str) -> tuple[dict, dict] | None:
     scope = state.get("build_execution_scope") or {}
     if scope.get("type") not in {"page", "endpoint"} or not state.get("workspace"):
         return None
-    saved = page_build_record(Path(state["workspace"]).resolve(), scope.get("targetId"), scope.get("apiContractId"))
+    saved = page_build_record(Path(state["workspace"]).resolve(), scope.get("targetId"), scope.get("apiContractId"),
+                              current_only=True)
     if saved:
         record, plan = saved
         progress = record.get("progress") or {}

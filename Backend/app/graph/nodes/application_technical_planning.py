@@ -377,9 +377,15 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
         errors, failed_candidate = [], None
     elif direct_revision:
         from app.workspace.technical_plan_documents import read_technical
-        # 用已保存的业务正文作为模型修订基线。
-        source = (carryover_source(workspace) if new_iteration_revision
-                  else read_technical(current_technical_plan_json_path(state)).text)
+        # 旧版没有 Markdown，须核对模型即将使用的 JSON 与实际读取的版本一致。
+        legacy_digest = ""
+        if new_iteration_revision:
+            source = carryover_source(workspace)
+        else:
+            document = read_technical(current_technical_plan_json_path(state))
+            source, legacy_digest = document.text, document.legacy_digest
+            if legacy_digest and document.plan != revision_base:
+                raise ValueError("旧版技术规划已变化，请重新发起修改。")
         plan, errors = generate_technical_plan_revision(
             state, technical_requirement, revision_base, request, source=source, output=generation_fragments,
             allow_clarification=edits_current_plan,
@@ -388,6 +394,9 @@ def technical_planning_generate(state: ProjectState) -> dict[str, Any]:
             return _technical_generation_failure(state, questions, generation_fragments, clarify=True)
         if plan is None:
             return _technical_generation_failure(state, errors, generation_fragments)
+        # 模型生成期间外部修改过 JSON 时，不能把旧候选绑定到新版本。
+        if legacy_digest and read_technical(current_technical_plan_json_path(state)).legacy_digest != legacy_digest:
+            raise ValueError("旧版技术规划已变化，请重新发起修改。")
         failed_candidate = None
     else:
         # 分章节重试仅适用于模型生成，已确认契约的汇总和当前规划修订各自处理失败。

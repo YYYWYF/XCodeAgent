@@ -18,6 +18,19 @@ export function outdatedTaskPlan(flow?: PageDevelopmentFlow): boolean {
   return flow?.status === 'invalid_plan' || (flow?.status === 'needs_regeneration' && !flow.failureOrigin)
 }
 
+/** 目录与详情共用旧项目的停留位置，当前要处理的步骤仍由正式流程决定。 */
+export function legacyProgressText(progress: PageDevelopmentFlow['legacyProgress']): string {
+  if (!progress) return ''
+  if (progress.stage === 'planning') return '旧版已生成任务，尚未确认'
+  if (progress.stage === 'completed') return '旧版已完成开发'
+  return {
+    ready: '旧版已确认任务，尚未开始代码开发',
+    paused: '旧版代码开发已暂停',
+    failed: '旧版代码开发未通过',
+    completed: '旧版已完成代码开发'
+  }[progress.status]
+}
+
 /** 仅标记已完成后等待修改的产物，不覆盖未完成任务的失效、重试和继续入口。 */
 export function awaitingModification(flow?: PageDevelopmentFlow,
   progress?: Partial<Pick<DevelopmentArtifactProgress, 'initialDevelopmentStatus' | 'changeStatus'>>): boolean {

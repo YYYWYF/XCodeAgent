@@ -279,7 +279,10 @@ def _write_reconciled_application_lifecycle(
                 raise ApplicationLifecycleConflictError(
                     f"生命周期 revision 冲突：期望 {expected_revision}，实际 {current_revision}。"
                 )
-        payload = state.model_dump_json(by_alias=True, indent=2) + "\n"
+        from app.services.legacy_page_restart import untouched_page_steps
+
+        payload = state.model_dump_json(by_alias=True, indent=2,
+            exclude=untouched_page_steps(path.parent, state.development_artifacts)) + "\n"
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
         )

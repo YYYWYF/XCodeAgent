@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 
 from app.services.build_scheduler import classify_task_result, resolve_execution_slice
 from app.services.build_task_retry_queue import resolve_task_retry_ids, supports_build_task_retry_advice
+from app.services.legacy_page_restart import page_restart
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.workspace.task_documents import load_confirmed_build_task_plan, build_task_plan_json_path
 
@@ -39,7 +40,9 @@ def page_tasks(workspace: Path, page_id: str, api_contract_id: str | None = None
                shared: "SharedEndpointBuild | None" = None) -> dict[str, Any]:
     """复用调度器范围裁剪，拒绝把其他页面任务计入所选页面进度。"""
     from app.services.page_development_files import page_build_record, page_scope
-    saved = (shared.record, shared.plan) if shared else page_build_record(workspace, page_id, api_contract_id)
+    restart = page_restart(workspace, page_id, api_contract_id)
+    saved = (shared.record, shared.plan) if shared else page_build_record(workspace, page_id, api_contract_id,
+                                                                        current_only=True)
     progress = saved[0].get("progress") if saved else None
     if saved:
         _, plan = saved
@@ -50,6 +53,8 @@ def page_tasks(workspace: Path, page_id: str, api_contract_id: str | None = None
         plan = {**plan, "task_registry": registry}
     else:
         plan = load_confirmed_build_task_plan(workspace)
+        if restart and plan and restart.replaces(plan):
+            return {"tasks": [], "files": [], "taskPlanAvailable": False}
     if plan is None:
         if build_task_plan_json_path({"workspace": str(workspace)}).exists():
             raise ValueError("当前开发计划尚未确认或正式计划校验未通过。")

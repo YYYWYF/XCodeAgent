@@ -18,18 +18,28 @@ def development_flow_overview(
     api_contract_id: str | None = None, *, outline: "OutlineFiles | None" = None,
 ) -> dict[str, Any]:
     """将确定的映射缺项归回前置步骤，真实读取异常仍交给概览原错误区域。"""
-    from app.services.page_development_files import page_development_flow
+    from app.services.legacy_page_flow import legacy_page_flow
+    from app.services.page_development_files import OutlineFiles, page_development_flow
 
+    readiness = None
     try:
-        return page_development_flow(workspace, target_id, overview["progress"], lifecycle, api_contract_id,
-                                     outline=outline)
+        flow = page_development_flow(workspace, target_id, overview["progress"], lifecycle, api_contract_id,
+                                    outline=outline)
     except ApiDesignError:
         readiness = _read_readiness(workspace, target_id, api_contract_id)
         if readiness["ready"]:
             raise
         # 这里只调整视图，不改写已有检查、任务、代码或完成事实。
+        flow = {"stage": "prerequisites", "status": "blocked", "action": "generate"}
+    if lifecycle:
+        artifacts = lifecycle.development_artifacts
+        progress = (artifacts.endpoints.get(api_contract_id, {}).get(target_id) if api_contract_id
+                    else artifacts.pages.get(target_id))
+        files = outline or OutlineFiles(workspace, {(api_contract_id, target_id)})
+        flow = legacy_page_flow(files, target_id, progress, flow, api_contract_id)
+    if readiness and flow["stage"] == "prerequisites":
         overview["prerequisites"] = {"designs": readiness["api_designs"]}
-        return {"stage": "prerequisites", "status": "blocked", "action": "generate"}
+    return flow
 
 
 def _read_readiness(workspace: Path, target_id: str, api_contract_id: str | None) -> dict[str, Any]:

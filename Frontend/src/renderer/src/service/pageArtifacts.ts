@@ -153,6 +153,11 @@ export type VerificationReport = {
   error: string
 }
 export type PageDevelopmentFlow = {
+  /** 旧版项目只读的页面或接口成果，不用作继续开发或任务确认的凭据。 */
+  legacyProgress?:
+    | { stage: 'planning'; status: 'awaiting_confirmation' }
+    | { stage: 'build'; status: 'ready' | 'paused' | 'failed' | 'completed' }
+    | { stage: 'completed'; status: 'completed'; unitTestStatus?: 'skipped' | 'completed' }
   /** 仅供概览展示的上次完成版本与本轮要求差异，不作为开发动作输入。 */
   changes?: Array<{ label: string; before?: string; after?: string }>
   verification?: VerificationReport

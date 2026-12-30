@@ -465,7 +465,7 @@ def _register_technical_plan_carryover(
         workspace_root,
         source_branch=source_branch,
         # 剥掉每轮必然变化的派生字段，避免下一轮 diff 把它们全标成"修改"。
-        plan=drop_generated_fields(plan), markdown=document.text,
+        plan=drop_generated_fields(plan), markdown=document.text, legacy_json=bool(document.legacy_digest),
     )
 
 

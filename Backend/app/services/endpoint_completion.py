@@ -1,4 +1,4 @@
-"""只读关联随页面完成的接口。共享执行记录不能作为接口独立重试的来源。"""
+"""核实随页面完成的接口。共享执行记录不能作为接口独立重试的来源。"""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,8 +6,9 @@ from pathlib import Path
 from app.domain.development_artifacts import CompletedBuildReference, DevelopmentArtifactProgress, DevelopmentArtifacts
 from app.services.build_scheduler import resolve_execution_slice
 from app.services.development_completion_evidence import completed_endpoint_tasks
+from app.services.legacy_page_restart import page_restart
 from app.services.page_development_files import (
-    _bound_build_plan, page_build_record, page_generation_candidates, page_pending_plan, page_scope,
+    OutlineFiles, _bound_build_plan, page_build_record, page_generation_candidates, page_pending_plan, page_scope,
 )
 from app.workspace.task_documents import (
     build_execution_record_path, build_run_task_plan_json_path, load_build_execution_record,
@@ -25,8 +26,10 @@ class SharedEndpointBuild:
     progress: DevelopmentArtifactProgress
 
 
-def _legacy_page(workspace: Path, artifacts: DevelopmentArtifacts, endpoint: DevelopmentArtifactProgress,
-                 contract_id: str, endpoint_id: str) -> tuple[str, DevelopmentArtifactProgress] | None:
+def _legacy_page(
+    workspace: Path, artifacts: DevelopmentArtifacts, endpoint: DevelopmentArtifactProgress,
+    contract_id: str, endpoint_id: str, outline: OutlineFiles | None,
+) -> tuple[str, DevelopmentArtifactProgress] | None:
     """旧档案必须同时匹配最近完成的运行与线程，独立开发已有进度时不推断。"""
     identity = (endpoint.last_completed_run_id, endpoint.last_completed_thread_id)
     if (not all(identity) or endpoint.prerequisite_status != "pending" or endpoint.unit_test_status != "pending"
@@ -38,11 +41,12 @@ def _legacy_page(workspace: Path, artifacts: DevelopmentArtifacts, endpoint: Dev
                and item.prerequisite_status == "passed" and item.unit_test_status in {"completed", "skipped"}]
     if len(matches) != 1:
         return None
-    if (page_pending_plan(workspace, endpoint_id, contract_id)
-            or page_generation_candidates(workspace, endpoint_id, contract_id)
-            or (load_confirmed_build_task_plan(workspace) or {}).get("build_execution_scope")
-            == page_scope(endpoint_id, contract_id)
-            or page_build_record(workspace, endpoint_id, contract_id)):
+    if (page_pending_plan(workspace, endpoint_id, contract_id, outline=outline)
+            or page_generation_candidates(workspace, endpoint_id, contract_id, outline=outline)):
+        return None
+    formal = outline.formal if outline else load_confirmed_build_task_plan(workspace)
+    if ((formal or {}).get("build_execution_scope") == page_scope(endpoint_id, contract_id)
+            or page_build_record(workspace, endpoint_id, contract_id, outline=outline)):
         return None
     return matches[0]
 
@@ -68,7 +72,8 @@ def _verified_tasks(record: dict, plan: dict, page_id: str, contract_id: str, en
 
 
 def shared_endpoint_build(workspace: Path, artifacts: DevelopmentArtifacts, contract_id: str,
-                          endpoint_id: str) -> SharedEndpointBuild | None:
+                          endpoint_id: str, *, outline: OutlineFiles | None = None,
+                          restarting: bool = False) -> SharedEndpointBuild | None:
     """优先按登记的执行身份读原计划；旧版只在证据充分时生成内存视图。"""
     endpoint = artifacts.endpoints.get(contract_id, {}).get(endpoint_id)
     if not endpoint or endpoint.initial_development_status != "completed":
@@ -90,11 +95,14 @@ def shared_endpoint_build(workspace: Path, artifacts: DevelopmentArtifacts, cont
             raise ValueError("关联页面的执行记录与接口完成记录不一致。")
         plan = _bound_build_plan(workspace, record)
     else:
-        match = _legacy_page(workspace, artifacts, endpoint, contract_id, endpoint_id)
+        # 接口明确独立重做后，即使旧页面记录后来恢复可读，也不再认领它的任务。
+        if not restarting and page_restart(workspace, endpoint_id, contract_id):
+            return None
+        match = _legacy_page(workspace, artifacts, endpoint, contract_id, endpoint_id, outline)
         if not match:
             return None
         page_id, page = match
-        saved = page_build_record(workspace, page_id)
+        saved = page_build_record(workspace, page_id, outline=outline)
         if not saved:
             return None
         record, plan = saved
@@ -112,3 +120,23 @@ def shared_endpoint_build(workspace: Path, artifacts: DevelopmentArtifacts, cont
     if not ids:
         raise ValueError("关联页面的构建记录无法证明此接口已完成。")
     return SharedEndpointBuild(record, plan, ids, endpoint)
+
+
+def preserve_shared_endpoint_builds(workspace: Path, artifacts: DevelopmentArtifacts, page_id: str) -> None:
+    """旧页面重做前，在同一次生命周期写入中保留已核验的接口任务归属和原单测结论。"""
+    page = artifacts.pages[page_id]
+    identity = (page.last_completed_run_id, page.last_completed_thread_id)
+    if not all(identity):
+        return
+    targets = {(contract, key) for contract, items in artifacts.endpoints.items() for key, item in items.items()
+               if not item.last_completed_build and (item.last_completed_run_id, item.last_completed_thread_id) == identity}
+    files = OutlineFiles(workspace, {(None, page_id), *targets}, current_only=False)
+    for contract, key in targets:
+        try:
+            shared = shared_endpoint_build(workspace, artifacts, contract, key, outline=files)
+        except (OSError, ValueError, KeyError, TypeError):
+            # 没有可靠的原执行时维持接口原状，不凭页面完成事实补写接口完成。
+            continue
+        ref = shared.progress.last_completed_build if shared else None
+        if shared and ref and ref.source_page_id == page_id:
+            artifacts.endpoints[contract][key] = shared.progress

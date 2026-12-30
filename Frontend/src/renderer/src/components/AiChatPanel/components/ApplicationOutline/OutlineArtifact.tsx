@@ -1,7 +1,7 @@
 import { CheckCircleOutlined } from '@ant-design/icons'
 import { iterationOriginLabel, iterationOriginOf } from '../../../../service/iterationOrigin'
 import { cx } from '../../../../utils'
-import { modificationReason, outdatedTaskPlan } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
+import { legacyProgressText, modificationReason, outdatedTaskPlan } from '../DevelopmentArtifactsPanel/pageDevelopmentFlowLabels'
 import { workbenchArtifactBadge, type WorkbenchArtifactView, type WorkbenchChangeStatus } from './workbenchArtifactBadge'
 
 type Input = WorkbenchArtifactView & {
@@ -56,7 +56,9 @@ export function outlineArtifact(input: Input) {
   const change = status ? changes[status] : ''
   const description = [change, progress.label, origin].filter(Boolean).join('，')
   const step = progress.badge?.label || progress.label
-  const reason = step !== progress.title ? progress.title : ''
+  const history = !input.runtime && !input.settling ? legacyProgressText(input.flow?.legacyProgress) : ''
+  const current = step !== progress.title ? progress.title : ''
+  const reason = history && progress.tone === 'completed' ? history : [history, current].filter(Boolean).join('。')
   const detail = [description, step !== progress.label && step, reason].filter(Boolean).join('；')
   return { status, change, origin, progress, reason, detail, pendingDeletion: status === 'deleted' && !completed }
 }

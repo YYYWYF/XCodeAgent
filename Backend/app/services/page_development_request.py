@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.domain.build_task_repair import MAX_BUILD_TASK_ADVICE_LENGTH
 from app.services.application_lifecycle import load_application_lifecycle
 from app.services.build_context_resolver import resolve_confirmation_context
+from app.services.legacy_page_restart import start_legacy_page_round
 from app.services.page_development_files import (
     page_build_record, page_development_flow, page_generation_candidates, page_pending_plan, page_scope,
 )
@@ -167,15 +168,19 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
         from app.services.build_task_plan_lifecycle import abandon_pending_build_task_plan
         from app.services.development_stage_status import update_development_stage_status
         from app.domain.development_artifacts import DevelopmentArtifactTarget
+        from app.workspace.legacy_planning import legacy_product
         from app.workspace.task_documents import load_pending_build_task_plan, validate_pending_self_digest
         # 常驻入口明确从头开始；通过原写入器放弃当前草稿，不把旧确认或中断候选带入新流程。
         pending = load_pending_build_task_plan(state)
         if pending is not None:
             identity = validate_pending_self_digest(pending)
+            if dict(identity.build_execution_scope) != scope and legacy_product(root / WORKSPACE_ARTIFACT_DIR):
+                raise ValueError("其他开发目标还有待确认的任务，请先确认或放弃该计划。")
             abandoned = abandon_pending_build_task_plan(state,
                 planning_run_id=identity.planning_run_id, draft_digest=identity.draft_digest)
             if abandoned.status not in {"abandoned", "already_abandoned"} or abandoned.errors:
                 raise ValueError("；".join(abandoned.errors) or "当前任务计划未能放弃。")
+        start_legacy_page_round(root, target_id, contract_id)
         update_development_stage_status(root, (DevelopmentArtifactTarget(type="endpoint", apiContractId=contract_id, endpointId=target_id)
              if contract_id else DevelopmentArtifactTarget(type="page", pageId=target_id)),
             prerequisite_status="passed" if frontend_only else "pending", unit_test_status="pending")
@@ -211,6 +216,7 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
             if result.status not in {"abandoned", "already_abandoned"} or result.errors:
                 raise ValueError("；".join(result.errors) or "当前任务计划未能放弃。")
             if request.action == "regenerate":
+                start_legacy_page_round(root, target_id, contract_id)
                 reset_development_unit_test(root, scope)
             return ("" if request.action == "abandon" else generation_entry), fields
         return "build", {**fields, "build_task_plan_confirmation": {
@@ -229,7 +235,7 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
         if request.action in {"continue_build", "retry_task", "retry_failed_tasks"}:
             # 文件入口创建新 Run，必须重建当前正式设计，任务进度不携带规划上下文。
             fields.update(resolve_confirmation_context(root, scope))
-        record = page_build_record(root, target_id, contract_id)
+        record = page_build_record(root, target_id, contract_id, current_only=True)
         if record:
             execution, bound = record
             if task_retry:
@@ -282,7 +288,7 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
     if request.action == "redevelop" and (flow.get("failureOrigin") or request.sourceRunId):
         from app.services.build_failure_diagnosis import replanning_guidance
         from app.services.build_scheduler import resolve_execution_slice
-        record = page_build_record(root, target_id, contract_id)
+        record = page_build_record(root, target_id, contract_id, current_only=True)
         if (flow.get("failureOrigin") != "task_plan" or not record
                 or not request.sourceRunId or request.sourceRunId != record[0]["execution_run_id"]):
             raise ValueError("任务已有新的执行结果，请刷新后重新生成。")
@@ -291,6 +297,7 @@ def page_development_inputs(workspace: str, raw: dict) -> tuple[str, dict]:
         selected = resolve_execution_slice(build_task_plan=bound, tasks=execution["progress"]["tasks"],
                                            build_execution_scope=scope)["tasks"]
         fields["retry_guidance"] = replanning_guidance(selected, flow["failureReason"])
+    start_legacy_page_round(root, target_id, contract_id)
     reset_development_unit_test(root, scope)
     return generation_entry, fields
 

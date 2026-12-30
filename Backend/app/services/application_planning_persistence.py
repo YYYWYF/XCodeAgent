@@ -496,14 +496,17 @@ def _confirmed_artifacts(state: dict[str, Any], workspace: Path) -> dict[str, An
 
     path = root / "plans/technical-plan.json"
     with technical_lock:
-        if read_technical(path).plan != strip_change_status(technical_plan):
+        document = read_technical(path)
+        if document.plan != strip_change_status(technical_plan):
             raise ValueError("正式技术规划与本轮确认内容不一致，请重新审阅。")
         technical = {
-            "markdown": _document_descriptor(
-                workspace, path.with_suffix(".md"), "技术规划正文", "markdown", ".devagentstudio/plans",
-            ),
-            "json": _document_descriptor(workspace, path, "技术规划索引", "json", ".devagentstudio/plans"),
+            "json": _document_descriptor(workspace, path, "技术规划", "json", ".devagentstudio/plans"),
         }
+        # 旧版已确认的全部内容都在 JSON 中，回执只登记实际参与校验的文件。
+        if not document.legacy_digest:
+            technical["markdown"] = _document_descriptor(
+                workspace, path.with_suffix(".md"), "技术规划正文", "markdown", ".devagentstudio/plans",
+            )
     return {"requirementSpec": requirements, "productPlan": documents, "technicalPlan": technical}
 
 

@@ -27,9 +27,10 @@ def update_development_stage_status(
         progress = artifact_progress(lifecycle.development_artifacts, target)
         if not isinstance(progress, DevelopmentArtifactProgress):
             return
+        # 旧页面和接口未记录的步骤在读取时也会得到 pending，首次实际开始时需显式保存本轮的值。
         values = {key: value for key, value in (
             ("prerequisite_status", prerequisite_status), ("unit_test_status", unit_test_status),
-        ) if value is not None and getattr(progress, key) != value}
+        ) if value is not None and (getattr(progress, key) != value or key not in progress.model_fields_set)}
         # 旧接口首次独立重做时固定原完成来源。即使两项旧状态本来就是 pending，
         # 也不能在下一次打开详情时再次推断它仍随页面处于已完成状态。
         if (target.type == "endpoint" and unit_test_status == "pending"
@@ -37,13 +38,20 @@ def update_development_stage_status(
             from app.services.endpoint_completion import shared_endpoint_build
             try:
                 previous = shared_endpoint_build(Path(workspace).resolve(), lifecycle.development_artifacts,
-                                                 target.api_contract_id, target.endpoint_id)
+                                                 target.api_contract_id, target.endpoint_id, restarting=True)
             except (OSError, ValueError, KeyError, TypeError):
                 previous = None
             if previous:
                 values["last_completed_build"] = previous.progress.last_completed_build
         if not values:
             return
+        if (target.type == "page" and unit_test_status == "pending" and not progress.last_completed_build
+                and progress.initial_development_status == "completed" and progress.unit_test_status in {"completed", "skipped"}):
+            from app.services.endpoint_completion import preserve_shared_endpoint_builds
+            from app.services.legacy_page_restart import page_restart
+            root = Path(workspace).resolve()
+            if page_restart(root, target.page_id):
+                preserve_shared_endpoint_builds(root, lifecycle.development_artifacts, target.page_id)
         for key, value in values.items():
             setattr(progress, key, value)
         updated = lifecycle.model_copy(update={"revision": lifecycle.revision + 1, "updated_at": utc_now()})

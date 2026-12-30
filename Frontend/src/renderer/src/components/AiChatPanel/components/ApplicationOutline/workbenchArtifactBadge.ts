@@ -82,7 +82,7 @@ export function workbenchArtifactBadge({ status, progress, flow, runtime }: Inpu
   if (progress?.unitTestStatus === 'failed') return current('单测未通过', 'failed')
   // 完成后的新增/修改均显示已完成；旧首次完成不能覆盖当前流程的待办。
   if ((!flow || flow.stage === 'completed') && progress?.initialDevelopmentStatus === 'completed')
-    return current('已完成', 'completed', '已按当前要求完成开发')
+    return current('已完成', 'completed', flow?.legacyProgress ? '旧版已完成开发' : '已按当前要求完成开发')
   if (progress?.initialDevelopmentStatus === 'skipped') return current('已跳过', 'unchanged')
   return iteration
 }
