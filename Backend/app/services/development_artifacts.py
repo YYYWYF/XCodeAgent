@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.branding import WORKSPACE_ARTIFACT_DIR
-from app.services.development_change_snapshot import read_change_snapshot
+from app.services.development_change_snapshot import change_snapshot_path, read_change_snapshot
 
 import json
 from pathlib import Path
@@ -21,7 +21,9 @@ from app.services.repository_branch import read_workspace_branch_name
 from app.services.backend_module_scope import scope_endpoint_keys
 from app.services.unit_task_manifest import backend_module_unit_id
 from app.workspace.detail_design_documents import hydrate_external_detail_designs
+from app.workspace.legacy_planning import legacy_product
 from app.workspace.prd_documents import read_prd
+from app.workspace.technical_plan_documents import TechnicalDocument, read_technical
 
 INITIAL_DEVELOPMENT_PHASES = frozenset({
     "delete_development_page", "delete_development_endpoint",
@@ -211,14 +213,18 @@ def has_plan_comparison(changes: dict, target: DevelopmentArtifactTarget) -> boo
     )
 
 
+def _confirmed_technical_document(path: Path) -> TechnicalDocument:
+    """校验确认状态并保留读取器识别的旧版 JSON 身份。"""
+    document = read_technical(path)
+    if not isinstance(document.plan, dict) or document.plan.get("confirmation_status") != "confirmed":
+        raise ValueError("technical-plan 尚未确认。")
+    return document
+
+
 def read_confirmed_technical_plan(workspace: str | Path) -> dict[str, Any]:
     """供内部接口调试只读获取当前正式技术规划。"""
     path = Path(workspace) / WORKSPACE_ARTIFACT_DIR / "plans/technical-plan.json"
-    from app.workspace.technical_plan_documents import read_technical
-    value = read_technical(path).plan
-    if not isinstance(value, dict) or value.get("confirmation_status") != "confirmed":
-        raise ValueError("technical-plan 尚未确认。")
-    return value
+    return _confirmed_technical_document(path).plan
 
 
 def catalog_targets(workspace: str | Path) -> list[DevelopmentArtifactTarget]:
@@ -302,25 +308,34 @@ def artifact_progress(
     return artifacts.endpoints.get(target.api_contract_id or "", {}).get(target.endpoint_id or "")
 
 
-def _read_development_catalog(workspace: str | Path) -> tuple[list[DevelopmentArtifactTarget], dict[str, Any], dict[str, Any]]:
-    """读取现有目录判断所需的正式文档与变更快照，不写盘或扫描工程代码。"""
+def _read_development_catalog(workspace: str | Path) -> tuple[list[DevelopmentArtifactTarget], dict[str, Any], str | None]:
+    """为单独读取和刷新统一判断正式目录、快照及本次诊断，不补写历史文件。"""
 
     targets = catalog_targets(workspace)
-    technical = hydrate_external_detail_designs(
-        Path(workspace) / WORKSPACE_ARTIFACT_DIR / 'plans/technical-plan.json',
-        read_confirmed_technical_plan(workspace),
-    )
-    return targets, technical, read_change_snapshot(workspace) or {}
+    root = Path(workspace) / WORKSPACE_ARTIFACT_DIR
+    path = root / "plans/technical-plan.json"
+    document = _confirmed_technical_document(path)
+    hydrate_external_detail_designs(path, document.plan)
+    changes = read_change_snapshot(workspace)
+    if changes:
+        return targets, changes, None
+    if document.legacy_digest and legacy_product(root):
+        # 仅三份已确认旧 JSON 可缺少快照。损坏文件、断链及权限异常仍需报告。
+        try:
+            change_snapshot_path(workspace).lstat()
+        except FileNotFoundError:
+            return targets, {}, None
+    return targets, {}, "缺少本轮变更快照，无法判断已完成产物是否需要重做，请重新确认技术规划。"
 
 
 def development_catalog_error(workspace: str | Path) -> str | None:
     """只按本次文档读取返回原有目录诊断，不使用 lifecycle 中保存的错误。"""
 
     try:
-        _, _, changes = _read_development_catalog(workspace)
+        _, _, error = _read_development_catalog(workspace)
     except (OSError, UnicodeError, ValueError) as exc:
         return f"开发产物目录不可用：{exc}"
-    return None if changes else "缺少本轮变更快照，无法判断已完成产物是否需要重做，请重新确认技术规划。"
+    return error
 
 
 def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLifecycle) -> ApplicationLifecycle:
@@ -328,13 +343,14 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
 
     old = state.development_artifacts
     try:
-        targets, _, changes = _read_development_catalog(workspace)
+        targets, changes, error = _read_development_catalog(workspace)
     except (OSError, UnicodeError, ValueError) as exc:
         # 草稿/文件错误不删除原完成事实，但必须关闭测试入口。
         return state.model_copy(update={"development_artifacts": old.model_copy(update={
             "catalog_error": f"开发产物目录不可用：{exc}",
         })})
-    artifacts = DevelopmentArtifacts(catalogError=None)
+    artifacts = DevelopmentArtifacts(catalogError=error)
+    legacy_without_snapshot = not changes and error is None
     # Build 计划按当前开发目标裁剪；这里仅保留范围诊断，不改变应用级门禁。
     artifacts.out_of_scope = out_of_scope_keys(workspace, targets)
     # 本轮的变更结论来自技术规划确认时冻结的快照。它决定"已完成但本轮改过"的产物
@@ -346,12 +362,6 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
     # 不会因开发完成而更新，所以必须单独记录这些目标已经重做完成，否则每次 reconcile
     # 都会把它们重新标回 changed，被测试入口门禁永远算作未完成。
     redeveloped = redeveloped_target_keys(state)
-    # 快照缺失时无法判断"改没改"。一律按 unchanged 处理会让已改过的产物被跳过，
-    # 所以这里记下缺口并关闭测试入口，要求重新确认技术规划。
-    if not changes:
-        artifacts = artifacts.model_copy(update={
-            "catalog_error": "缺少本轮变更快照，无法判断已完成产物是否需要重做，请重新确认技术规划。",
-        })
     for target in targets:
         progress = artifact_progress(old, target) or DevelopmentArtifactProgress()
         if progress.initial_development_status != "completed":
@@ -380,8 +390,8 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
             })
         elif (reason := changes.get("pendingChecks", {}).get(key)) and key not in redeveloped:
             progress = progress.model_copy(update={"change_status": "unavailable", "change_reason": reason})
-        elif checked_current_snapshot and not has_plan_comparison(changes, target):
-            # 同一快照的详细分析结果不能被写盘时的通用校准覆盖，否则每次检查都会反复改写状态。
+        elif legacy_without_snapshot or (checked_current_snapshot and not has_plan_comparison(changes, target)):
+            # 旧项目缺快照时沿用已登记的变更结论，同一快照的详细分析结果也不能被通用校准覆盖。
             pass
         elif status in {"added", "modified", "deleted"} and key not in redeveloped and not restored:
             progress = progress.model_copy(update={
@@ -394,7 +404,7 @@ def reconcile_development_artifacts(workspace: str | Path, state: ApplicationLif
             })
         else:
             progress = progress.model_copy(update={"change_status": "unchanged", "change_reason": None})
-        if status != "deleted" and progress.deletion_receipt:
+        if not legacy_without_snapshot and status != "deleted" and progress.deletion_receipt:
             progress = progress.model_copy(update={"deletion_receipt": None})
         if target.type == "page":
             artifacts.pages[target.page_id or ""] = progress
