@@ -64,7 +64,9 @@ from app.services.authorization_platform_projection import (
 )
 from app.services.authorization_edd import verify_authorization_edd
 from app.services.business_acceptance_verifier import verify_business_acceptance
-from app.services.business_acceptance_verifiers.route_contract import ROUTE_CHECKS, required_route_checks
+from app.services.business_acceptance_verifiers.route_contract import (
+    ROUTE_CHECKS, blocks_business_acceptance, required_route_checks,
+)
 from app.services.engineering_acceptance_verifier import apply_batch_scope_violation, unauthorized_batch_paths
 from app.services.build_task_planner import (
     replace_build_task_plan_tasks,
@@ -845,13 +847,10 @@ def _verify_business_results(
             **({"frontend_build_task_plan": state.get("build_task_plan")} if task.get("frontend_design") else {}),
             **({"frontend_api_service_path": FRONTEND_TEMPLATE_SERVICE.lstrip("/")} if api_module else {}),
         )
-        # API 路由必须有明确的通过证据，类型推断和页面 AST 发现继续按告警处理。
+        # 保留 AST 无法判定的原始证据，仅将可确认的路由错误交给修复。
         unsuccessful = [item for item in business["business_acceptance_evidence"]
                         if item.get("status") in {"failed", "blocked"}]
-        blocking = [item for item in unsuccessful
-                    if item.get("verification_source") != "typescript_ast"
-                    or (item.get("kind") == "frontend.api_contract"
-                        and item.get("facts", {}).get("routes_verified") is not True)]
+        blocking = [item for item in unsuccessful if blocks_business_acceptance(item)]
         business_status = (
             "failed" if any(item["status"] == "failed" for item in blocking)
             else "blocked" if blocking else "warning" if unsuccessful else "passed"
@@ -972,7 +971,8 @@ def _mark_business_acceptance_failure(result: dict[str, Any], category: str) -> 
     result["failure_category"] = category
     result["failure_reason"] = f"业务验收未通过（{summary_text}）。"
     for item in result.get("business_acceptance_evidence") or []:
-        if item.get("kind") in ROUTE_CHECKS.values() and item.get("status") in {"failed", "blocked"}:
+        if (item.get("kind") in ROUTE_CHECKS.values() and item.get("status") in {"failed", "blocked"}
+                and blocks_business_acceptance(item)):
             result["failure_reason"] += str(item.get("evidence") or "")[:1000]
             break
     original_note = str(result.get("agent_note") or "")

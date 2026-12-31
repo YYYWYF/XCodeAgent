@@ -5,6 +5,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable
+from itertools import chain
 from typing import Any
 
 from app.services.business_acceptance_verifiers.common import shape_matches, verification_result
@@ -69,16 +70,34 @@ def verify_api_contract_source(
         required_endpoints = _dict_items(expected.get("endpoints"))
     allowed_existing_endpoints = _dict_items(expected.get("allowed_existing_endpoints"))
     accepted_endpoints = [*required_endpoints, *allowed_existing_endpoints]
-    http_calls = [call for function in model.functions for call in function.calls
-                  if (client_call(call) or _is_public_client_call(call))
-                  and call.method.casefold() in _HTTP_METHODS]
-    if any(not call.url.get("supported") for call in http_calls):
-        return verification_result("blocked", "HTTP URL 包含无法安全验证的 AST 表达式。",
-                                   facts={"reason_code": "verifier_unsupported_syntax"})
     if not required_endpoints:
         return verification_result("blocked", "缺少待核对的前端接口方法和路径。")
     facts: list[dict[str, Any]] = []
     route_errors: list[str] = []
+    # 计算路径、动态方法或间接调用只能解释与已知部分一致的接口，不能掩盖其他缺失和错配。
+    direct = ((call, False) for function in model.functions for call in function.calls)
+    indirect = ((call, True) for call in model.delegated_calls)
+    uncertain: list[tuple[str, str | None]] = []
+    unexpected_paths: list[str] = []
+    for call, delegated in chain(direct, indirect):
+        if call.method and call.method.casefold() not in _HTTP_METHODS:
+            continue
+        bound = client_call(call)
+        if not bound and not _is_public_client_call(call):
+            continue
+        method = call.method.upper()
+        template = call.url.get("template") if call.url.get("supported") else None
+        # 路径开头的插值可能是整个地址或公共前缀，不能把变量名当成实际路径。
+        if template and template.startswith("{") and call.url.get("bindings"):
+            template = None
+        if not call.arguments or not any(
+            (not method or method == str(endpoint.get("method") or "GET").upper())
+            and (template is None or template == endpoint.get("path"))
+            for endpoint in accepted_endpoints
+        ):
+            unexpected_paths.append(f"{method or '?'} {template if template is not None else '?'}")
+        elif bound and (not method or template is None or delegated):
+            uncertain.append((method, template))
     if service_path and (before := expected.get("preserve_api")):
         from app.services.frontend_api_preservation import api_surface, preservation_error
 
@@ -93,6 +112,8 @@ def verify_api_contract_source(
         path = str(endpoint.get("path") or "")
         matched = _find_endpoint_function(model.functions, method, path, client_call=client_call)
         if matched is None:
+            if any((not verb or verb == method) and (url is None or url == path) for verb, url in uncertain):
+                continue
             route_errors.append(f"未找到通过公共 service 调用 {method} {path} 的导出函数（{endpoint_id}）")
             continue
         function, call = matched
@@ -116,18 +137,17 @@ def verify_api_contract_source(
                 "response_type": function.response_type,
             }
         )
-    unexpected_paths = [
-        f"{call.method.upper()} {call.url.get('template')}"
-        for call in http_calls
-        if not any(call.url.get("template") == endpoint.get("path")
-                   and call.method.casefold() == str(endpoint.get("method") or "GET").casefold()
-                   for endpoint in accepted_endpoints)
-    ]
     if unexpected_paths:
         route_errors.append("业务 API 模块实现了契约外路径：" + "、".join(dict.fromkeys(unexpected_paths)))
-    evidence = {"endpoint_exports": facts, "routes_verified": not route_errors}
+    evidence = {"endpoint_exports": facts, "routes_verified": not route_errors and not uncertain}
     if route_errors:
         return verification_result("failed", "。".join(route_errors), facts=evidence, observations=errors)
+    if uncertain:
+        routes = "、".join(dict.fromkeys(f"{verb or '?'} {url or '?'}" for verb, url in uncertain))
+        return verification_result(
+            "blocked", f"AST 无法确认动态或间接接口调用：{routes}，请在联调时核实。",
+            facts={**evidence, "reason_code": "verifier_unsupported_syntax"}, observations=errors,
+        )
     if unsupported_binding:
         return verification_result(
             "blocked", unsupported_binding,

@@ -160,10 +160,87 @@ class BuildRouteContractTests(TestCase):
         self.write(CONTROLLER, source + source.replace("RecordsController", "SecondController"))
         self.assertIn("重复声明", self.verify(self.backend)["failure_reason"])
 
-    def test_unverified_frontend_url_blocks_even_when_self_check_is_disabled(self):
-        """未知计算表达式不能被当作普通的参数推断告警。"""
-        self.write(MODULE, TYPESCRIPT.replace("'/api/records'", "resolveUrl(params)"))
-        self.assertEqual(self.verify(self.frontend)["failure_category"], "business_acceptance_blocked")
+    def test_unverified_frontend_calls_only_warn(self):
+        """动态地址、动态方法和内部函数转调保留未核实证据，任务无需修复。"""
+        delegated = TYPESCRIPT.replace("export function list", "function query")
+        for source in (
+            TYPESCRIPT.replace("'/api/records'", "resolveUrl(params)"),
+            TYPESCRIPT.replace("'/api/records'", "`${baseUrl}/records`"),
+            TYPESCRIPT.replace("service.get", "service[verb]"),
+            delegated + "export const list = (params: {status: string}) => query(params);",
+        ):
+            self.write(MODULE, source)
+            for enabled in (False, True):
+                for status in ("completed", "already_satisfied"):
+                    with self.subTest(source=source, enabled=enabled, status=status):
+                        result = self.verify(self.frontend, enabled, status)
+                        self.assertEqual(result["status"], status)
+                        self.assertEqual(result["acceptance_status"]["business"], "warning")
+                        self.assertEqual(result["scheduler_decision"]["action"], "complete")
+                        item, = result["business_acceptance_evidence"]
+                        self.assertEqual(item["facts"]["reason_code"], "verifier_unsupported_syntax")
+                        self.assertFalse(item["facts"]["routes_verified"])
+                        self.assertEqual(item["facts"]["endpoint_exports"], [])
+
+    def test_only_known_ast_limitations_are_advisory(self):
+        """无法解析的 AST 仅告警，检查器故障和缺失文件仍阻断。"""
+        from app.services.business_acceptance_verifiers.typescript_ast import TypeScriptAstError
+
+        parser = "app.services.business_acceptance_verifiers.typescript_inspection.inspect_typescript_sources"
+        with patch(parser, side_effect=TypeScriptAstError("unsupported")):
+            self.assertEqual(self.verify(self.frontend)["acceptance_status"]["business"], "warning")
+        with patch(parser, side_effect=RuntimeError("internal error")):
+            self.assertEqual(self.verify(self.frontend)["failure_category"], "business_acceptance_blocked")
+        self.frontend["business_acceptance_checks"][0]["target_paths"] = ["frontend/src/apis/missing.ts"]
+        result = self.verify(self.frontend)
+        self.assertEqual(result["failure_category"], "business_acceptance_blocked")
+        self.assertIn("目标文件不存在", result["failure_reason"])
+
+    def test_unverified_url_does_not_hide_known_errors(self):
+        """未知地址不能掩盖明确的错误方法、错误路径、绕过公共服务或未导出的调用。"""
+        dynamic = TYPESCRIPT.replace("'/api/records'", "resolveUrl(params)")
+        for source in (
+            dynamic.replace("service.get", "service.post"),
+            TYPESCRIPT.replace("service.get", "service[verb]").replace("/api/records", "/wrong"),
+            TYPESCRIPT.replace("service.get", "service['post']"),
+            TYPESCRIPT.replace("service.get('/api/records', {params})", "service.get()"),
+            dynamic + "export const extra = () => service.get('/wrong');",
+            dynamic + "export const extra = () => fetch('/api/records');",
+            dynamic + "function save() { return service.post('/api/records'); } export const extra = () => save();",
+            TYPESCRIPT.replace("export function list", "function hidden") + "export const list = () => [];",
+        ):
+            with self.subTest(source=source):
+                self.write(MODULE, source)
+                result = self.verify(self.frontend)
+                self.assertEqual(result["failure_category"], "business_acceptance_failed")
+                self.assertEqual(result["scheduler_decision"]["action"], "repair")
+
+    def test_risk_check_post_must_be_present_even_with_dynamic_list(self):
+        """同一路径的查询无法代替新增，动态查询也不能让缺失的 POST 自动放行。"""
+        path = "frontend/src/apis/riskCheckApi.ts"
+        endpoints = [{"id": f"riskCheck.{key}", "method": method, "path": "/api/risk-checks" + suffix}
+                     for key, method, suffix in (("list", "GET", ""), ("create", "POST", ""),
+                                                 ("update", "PUT", "/{id}"), ("delete", "DELETE", "/{id}"))]
+        plan = {"api_contracts": [{"id": "riskCheck", "endpoints": endpoints}]}
+        self.state = {"project_plan": plan}
+        task = _task("frontend.api_module", path=path, owner="frontend", unit_id="frontend:api-client")
+        ids = [item["id"] for item in endpoints]
+        task["source_refs"] = {"api_contract_ids": ["riskCheck"], "endpoint_ids": ids}
+        task["deliverables"] = [{**task["deliverables"][0], "id": key, "target_id": key} for key in ids]
+        task, = compile_business_acceptance([task], {"project_plan": plan, "endpoint_ids": ids})
+        source = """
+        import service from './service';
+        export const getRiskCheckList = () => service.get(resolveUrl());
+        export const updateRiskCheck = (id: number, data: object) => service.put(`/api/risk-checks/${id}`, data);
+        export const deleteRiskCheck = (id: number) => service.delete(`/api/risk-checks/${id}`);
+        """
+        self.write(path, source)
+        result = self.verify(task)
+        self.assertIn("POST /api/risk-checks", result["failure_reason"])
+        self.assertNotIn("GET /api/risk-checks", result["failure_reason"])
+        self.assertEqual(result["scheduler_decision"]["action"], "repair")
+        self.write(path, source + "export const createRiskCheck = (data: object) => service.post('/api/risk-checks', data);")
+        self.assertEqual(self.verify(task)["acceptance_status"]["business"], "warning")
 
     def test_unverifiable_contract_cannot_complete(self):
         """缺少正式证据、篡改预期或配置前缀无法确定都不能当作通过。"""

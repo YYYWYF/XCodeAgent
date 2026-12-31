@@ -73,6 +73,7 @@ class TypeScriptAstModel:
     identifiers: set[str]
     object_keys: set[str]
     literal_values: set[str]
+    delegated_calls: list[TypeScriptCall] = field(default_factory=list)
 
 
 @dataclass
@@ -134,6 +135,19 @@ def inspect_typescript_sources(
             continue
         function.export_symbol = export_symbol
         functions.append(function)
+    # 仅记录导出函数实际调用的文件内辅助函数。不能把未导出的函数当作已验证的接口。
+    delegated_calls = []
+    if include_default_imports:
+        pending = [key for key in export_aliases if key in local_functions]
+        seen = set(pending)
+        while pending:
+            key = pending.pop()
+            for call in local_functions[key].calls:
+                helper = (key[0], call.callee)
+                if helper in local_functions and helper not in seen:
+                    seen.add(helper)
+                    pending.append(helper)
+                    delegated_calls.extend(local_functions[helper].calls)
     return TypeScriptAstModel(
         functions=functions,
         imports_by_path=imports_by_path,
@@ -142,6 +156,7 @@ def inspect_typescript_sources(
         identifiers=identifiers,
         object_keys=object_keys,
         literal_values=literal_values,
+        delegated_calls=delegated_calls,
     )
 
 
@@ -331,6 +346,13 @@ def _function_calls(
             property_node = function.child_by_field_name("property")
             object_name = _node_text(object_node, source) if object_node is not None else ""
             method = _node_text(property_node, source) if property_node is not None else ""
+        elif function.type == "subscript_expression":
+            # service['post'] 的方法已知，service[verb] 则只保留调用对象。
+            obj = function.child_by_field_name("object")
+            index = function.child_by_field_name("index")
+            object_name = _node_text(obj, source) if obj is not None else ""
+            if index is not None and index.type == "string":
+                method = _literal_value(index, source)
         argument_nodes = [child for child in arguments.named_children if child.type != "comment"]
         argument_texts = [_node_text(argument, source) for argument in argument_nodes]
         path = ""

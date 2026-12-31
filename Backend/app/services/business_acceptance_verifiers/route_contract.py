@@ -9,6 +9,19 @@ ROUTE_CHECKS = {
 }
 
 
+def blocks_business_acceptance(item: dict) -> bool:
+    """区分已证实的接口错误和前端 AST 不能判定的结果，保留原始检查证据。"""
+    if item.get("verification_source") != "typescript_ast":
+        return True
+    if item.get("kind") != "frontend.api_contract":
+        return False
+    facts = item.get("facts") or {}
+    # 只放行明确标记的静态分析局限，不能把契约、文件或检查器异常降级。
+    if item.get("status") == "blocked" and facts.get("reason_code") == "verifier_unsupported_syntax":
+        return False
+    return facts.get("routes_verified") is not True
+
+
 def required_route_checks(task: dict) -> set[str]:
     """同时识别交付物和继承检查，缺失检查的接口任务仍必须进入验收。"""
     required = {
