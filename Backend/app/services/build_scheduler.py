@@ -560,6 +560,8 @@ def _task_authorized_paths(task: dict[str, Any]) -> list[str]:
     """汇总单个任务声明的精确或通配授权路径。"""
 
     paths = [str(path) for path in task.get("allowed_paths", []) if str(path).strip()]
+    # 平台改名的原路径也属于本次差异，但不向 Agent 开放删除或写回权限。
+    paths.extend(item["from"] for item in task.get("approved_page_files", []) if "from" in item)
     paths.extend(
         str(change.get("path"))
         for change in task.get("change_scope", [])

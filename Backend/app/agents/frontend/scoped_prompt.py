@@ -80,7 +80,10 @@ def _instructions(packets, step):
         "直接使用正文，仅按需读取示例和业务依赖。"
     )
     result_prompt = (
-        "Step 4 用 complete_frontend_task 一次提交当前页面的 task_id、status、summary，随后停止本任务的工具探索。"
+        "Step 4 用 complete_frontend_task 提交当前页面的 task_id、status、summary。"
+        "若平台返回 step_3，当前页仍未完成，按 repair_findings 在原授权内修改并重新推进复验。"
+        "第四步只读本身不是缺少文件授权。可在原文件内解决的实现问题用 implementation_defect 报告。"
+        "只有确需额外页面文件才用 plan_mismatch 和 change_request 说明精确路径、操作、原范围无法解决的原因。"
         if page else
         "最终输出单一 JSON 对象 {\"task_results\":[...]}。每项提供 task_id、status、summary。"
     )
@@ -142,6 +145,7 @@ def _instructions(packets, step):
             1: analysis + references + layout,
             2: layout + references + implementation,
             3: (implementation + "本步实际完成 step_contracts 的 API 接入与业务交互，不重复提交上一步的完成记录。"
+                "修复时优先处理平台退回的具体问题，保留已满足的实现。不要在 .ts 中写 JSX，列配置可接收已有 .tsx 的渲染回调。"
                 "已声明的查询必须实际由 useRequest 管理并绑定数据、加载、错误和重试；"
                 "表单值与已提交条件按契约区分。结构通过、占位空数据或待接入说明不代表本步完成。"
                 "核对接口绑定、权限、导航与状态，必要时按需查阅已授权参考。"),

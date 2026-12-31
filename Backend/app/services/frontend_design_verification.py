@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from stat import S_ISREG
 
-from app.services.business_acceptance_verifiers.typescript_ast import _node_text, _parse_source, _walk
+from app.services.business_acceptance_verifiers.typescript_ast import TypeScriptAstError, _node_text, _parse_source, _walk
 from app.services.frontend_design_contracts import design_source_path
 from app.services.frontend_request_acceptance import _workspace_module, page_request_errors
 
@@ -240,6 +240,9 @@ def verify_frontend_design(design: dict, read: Callable[[str], str], api_paths: 
                 facts[path] = _facts(path, source, importable if path in own else visible)
                 if path in own:
                     sources[path] = source
+        except TypeScriptAstError:
+            hint = " .ts 不支持 JSX，可将渲染函数放入已授权的 .tsx 并传入回调。" if path.endswith(".ts") else ""
+            errors.append(f"设计文件语法无效：{path}。{hint}")
         except (OSError, ValueError):
             errors.append(f"设计文件不存在、不可读或语法无效：{path}。")
     symbols = _resolved_exports(facts)

@@ -13,6 +13,7 @@ from app.agents.auto_dedup_backend import (
     repair_write_policy,
 )
 from app.agents.guarded_files import GuardedFilesystemBackend
+from app.services.frontend_repair_execution import approved_edit_error, pending_creation, record_approved_write
 
 FILE_ACCESS: ContextVar[tuple[object, str] | None] = ContextVar("frontend_build_file", default=None)
 
@@ -56,8 +57,11 @@ class FrontendScopedFilesystemBackend(GuardedFilesystemBackend):
         policy = repair_write_policy(self.cwd, file_path, path)
         if policy == "denied":
             return WriteResult(error="该文件不在当前修复的授权范围内。")
-        # API 创建始终排他执行，即使授权后目标被并发创建也不覆盖。
-        if policy == "create_only" or self.scope.task_level or not path.exists():
+        # API 和页面申请的新增文件始终排他创建，已批准修改的文件不能在丢失后重建。
+        create = pending_creation(file_path)
+        if policy == "create_only" or self.scope.task_level or create or not path.exists():
+            if not create and (error := approved_edit_error(file_path, self.scope.root, None)):
+                return WriteResult(error=error)
             api = self.scope.task_level and self.scope.current["kind"] == API
             if api:
                 try:
@@ -69,6 +73,7 @@ class FrontendScopedFilesystemBackend(GuardedFilesystemBackend):
             )
             if not result.error:
                 digest = sha256(content.encode("utf-8")).hexdigest()
+                record_approved_write(file_path, self.scope.root, digest)
                 if api and policy == "normal":
                     self.scope.api_creation = {"path": file_path, "sha256": digest}
                 self.scope.note_mutation(file_path, None, digest)
@@ -82,6 +87,8 @@ class FrontendScopedFilesystemBackend(GuardedFilesystemBackend):
         from app.agents.frontend.task_packet import API, SERVICE
         from app.services.frontend_api_preservation import api_surface, preservation_error
 
+        if error := approved_edit_error(file_path, self.scope.root, original):
+            return error
         if not self.scope.task_level:
             return ""
         task = self.scope.current
@@ -101,7 +108,8 @@ class FrontendScopedFilesystemBackend(GuardedFilesystemBackend):
 
     def _record_update(self, file_path, original, candidate, path_version):
         """记录前端文件写回前后的版本与摘要。"""
-        self.scope.note_mutation(
-            file_path, sha256(original).hexdigest(), sha256(candidate).hexdigest(),
-        )
+        digest = sha256(candidate).hexdigest()
+        if original != candidate:
+            record_approved_write(file_path, self.scope.root, digest, path_version)
+        self.scope.note_mutation(file_path, sha256(original).hexdigest(), digest)
         self.scope.mutation_notice["before_version"] = path_version

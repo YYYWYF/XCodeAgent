@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from app.services.build_repair_addition import validate_repair_addition
+from app.services.frontend_repair_scope import (
+    expanded_page, is_design_page, page_repair_proposal, page_scope_description, validate_page_approval,
+)
 from app.services.build_failure_diagnosis import (
     diagnosis_only, diagnosis_sources, task_workspace_facts, unsupported_replan, validated_diagnosis,
     verified_plan_conflicts,
@@ -78,13 +81,25 @@ def create_build_failure_repair_plan(
             continue
 
         depth = _repair_depth(parent_task)
-        if depth >= MAX_REPAIR_DEPTH:
+        scope_only = (depth == MAX_REPAIR_DEPTH and is_design_page(parent_task)
+                      and parent_task.get("kind") == "repair" and not parent_task.get("approved_page_files")
+                      and result.get("failure_category") == "plan_mismatch" and bool(result.get("change_request")))
+        if scope_only:
+            # 原范围修复中才发现缺少文件时，只能为同一节点申请授权，不能递归生成普通修复。
+            prior = parent_task
+            parent_task = tasks_by_id.get(_parent_task_id(prior))
+            if (not parent_task or parent_task.get("status") != "failed"
+                    or parent_task.get("frontend_design") != prior["frontend_design"]):
+                skipped.append({"task_id": parent_id, "reason": "missing_parent_task"})
+                continue
+            source_ref = {**_repair_source_ref(prior), "failed_task_id": parent_id}
+        elif depth >= MAX_REPAIR_DEPTH:
             skipped.append({"task_id": parent_id, "reason": "repair_depth_exhausted"})
             continue
-
-        source_ref = _source_ref(parent_task, result, depth=depth + 1)
+        else:
+            source_ref = _source_ref(parent_task, result, depth=depth + 1)
         key = _repair_key(source_ref)
-        if key in existing_keys:
+        if key in existing_keys and not scope_only:
             skipped.append({"task_id": parent_id, "reason": "repair_already_exists"})
             continue
 
@@ -95,6 +110,8 @@ def create_build_failure_repair_plan(
             targeted_snapshot=targeted_snapshot,
             source_ref=source_ref,
         )
+        if scope_only:
+            repair_input["change_scope"]["policy"] = "原授权内修复已执行。仅可为同一任务申请确需的额外文件，否则终止。"
         if diagnosis_scope:
             repair_input["diagnosis_sources"] = diagnosis_sources(parent_task, tasks, project_plan or {}, diagnosis_scope)
             repair_input["diagnosis_only"] = read_only
@@ -129,6 +146,14 @@ def create_build_failure_repair_plan(
         if diagnosis_scope and unsupported_replan(raw_plan, repair_input):
             raw_plan = {"decision": "terminal_failure", "reason": result.get("failure_reason"),
                         "failure_handling": "stop_build"}
+        page_files = []
+        if not read_only and isinstance(raw_plan, dict):
+            try:
+                raw_plan, page_files = page_repair_proposal(raw_plan, parent_task, workspace, tasks, result)
+                if scope_only and not page_files and raw_plan.get("decision") != "terminal_failure":
+                    raise ValueError("原范围内修复已执行，未提供可批准的额外文件。")
+            except (ValueError, OSError) as exc:
+                raw_plan = {"decision": "terminal_failure", "reason": str(exc), "failure_handling": "stop_build"}
         normalized = normalize_repair_plan(
             repair_input=repair_input,
             raw_plan=raw_plan,
@@ -139,7 +164,10 @@ def create_build_failure_repair_plan(
         if diagnosis := validated_diagnosis(raw_plan, repair_input):
             normalized["diagnosis"] = diagnosis
             normalized["reason"] = diagnosis["reason"]
-        if normalized["decision"] == "requires_user_confirmation":
+        if page_files:
+            normalized["page_files"] = page_files
+            normalized["requestedPaths"] = [item["path"] for item in page_files]
+        elif normalized["decision"] == "requires_user_confirmation":
             _prepare_repair_addition(normalized, parent_task, result, workspace, tasks, confirmations)
         planner_outputs.append(normalized)
 
@@ -185,10 +213,7 @@ def create_build_failure_repair_plan(
             if isinstance(resource, dict)
         ]
     )
-    plan_id = _stable_repair_plan_id(
-        [item.get("source_ref", {}) for item in planner_inputs],
-        requested_paths,
-    )
+    plan_id = _confirmation_id(planner_inputs, confirmations, requested_paths)
     return {
         "version": "0.1.0",
         "status": status,
@@ -222,6 +247,21 @@ def create_build_failure_repair_plan(
     }
 
 
+def _confirmation_id(inputs: list[dict], confirmations: list[dict], paths: list[str]) -> str:
+    """将页面文件的具体操作、改名前路径及原文件基线绑定到待确认计划。"""
+    parts = [item.get("source_ref", {}) for item in inputs]
+    parts.extend({"parent": item["repair_input_ref"], "files": item["page_files"]}
+                 for item in confirmations if isinstance(item, dict) and item.get("page_files"))
+    return _stable_repair_plan_id(parts, paths)
+
+
+def repair_confirmation_matches(plan: dict) -> bool:
+    """用户确认与执行派发均按同一份清单重算确认编号。"""
+    return plan.get("planId") == _confirmation_id(
+        plan.get("planner_inputs", []), plan.get("requires_user_confirmation", []), plan.get("requestedPaths", []),
+    )
+
+
 def create_repair_planner_input(
     *,
     original_task: dict[str, Any],
@@ -239,7 +279,9 @@ def create_repair_planner_input(
             "items": change_scope if isinstance(change_scope, list) else [],
             "allowed_paths": _string_list(original_task.get("allowed_paths")),
             "target_files": _string_list(original_task.get("target_files")),
-            "policy": "Repair tasks must not expand the original task change_scope or allowed_paths.",
+            "policy": ("原授权内直接修复。确需扩大文件范围时，仅可提议本页私有文件，等待用户批准。"
+                       if is_design_page(original_task) else
+                       "Repair tasks must not expand the original task change_scope or allowed_paths."),
         },
         "workspace_snapshot": targeted_snapshot or workspace_snapshot or {},
         "failure_logs_refs": _failure_log_refs(failed_attempt),
@@ -392,6 +434,15 @@ def approve_repair_scope_confirmation(
         for item in inputs
     }
     tasks: list[dict[str, Any]] = []
+    pending = repair_task_plan.get("requires_user_confirmation", [])
+    if any(isinstance(item, dict) and item.get("page_files") for item in pending):
+        if (repair_task_plan.get("decision") != "requires_user_confirmation" or not current_tasks
+                or not repair_confirmation_matches(repair_task_plan)):
+            return {**repair_task_plan, "status": "terminal_failure", "decision": "terminal_failure",
+                    "reason": "修复申请已变化，请重新核对。", "tasks": [], "repair_tasks": []}
+        # 同批已规划的普通修复也要继续派发，不能在等待页面确认时丢失。
+        tasks.extend(task for output in repair_task_plan.get("planner_outputs", [])
+                     if output.get("decision") == "repair" for task in output.get("tasks", []))
     for confirmation in repair_task_plan.get("requires_user_confirmation", []):
         if not isinstance(confirmation, dict):
             continue
@@ -403,6 +454,21 @@ def approve_repair_scope_confirmation(
         failed_attempt = repair_input.get("failed_attempt")
         source_ref = repair_input.get("source_ref")
         if not all(isinstance(item, dict) for item in (parent_task, failed_attempt, source_ref)):
+            continue
+        if files := confirmation.get("page_files"):
+            try:
+                validate_page_approval(parent_task, files, workspace, [*current_tasks, *tasks],
+                                       repair_id=source_ref["failed_task_id"])
+                page = expanded_page(parent_task, files)
+                original = confirmation["raw_plan"]["repair_tasks"][0]
+                description = (f"已批准本次修复：{page_scope_description(files)}。改名由平台完成。"
+                               f"{original.get('description') or confirmation['strategy']}")
+                task = _repair_task(page, failed_attempt, source_ref, strategy=confirmation["strategy"],
+                                    raw_task={**original, "description": description, "change_scope": page["change_scope"]})
+                tasks.append({**task, "approved_page_files": files})
+            except (OSError, ValueError) as exc:
+                return {**repair_task_plan, "status": "terminal_failure", "decision": "terminal_failure",
+                        "reason": str(exc), "tasks": [], "repair_tasks": []}
             continue
         addition = confirmation.get("addition")
         if isinstance(addition, dict):

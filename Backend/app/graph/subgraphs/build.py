@@ -45,6 +45,8 @@ from app.services.build_restart import fresh_build_tasks, refresh_build_workspac
 from app.services.node_recovery_context import current_node_recovery_context
 from app.agents.auto_dedup_backend import repair_create_only_scope
 from app.services.build_repair_addition import validate_repair_addition
+from app.services.frontend_repair_scope import page_scope_description
+from app.services.frontend_repair_execution import run_approved_page_repair
 from app.services.build_failure_diagnosis import diagnosis_only
 from app.services.build_repair_planner import (
     approve_repair_scope_confirmation,
@@ -629,11 +631,9 @@ def _execute_owner_tasks(
                 if owner == "frontend" and workspace and task_kind(task) == API else task
                 for task in owner_tasks
             ]
-            captured = capture_agent_file_changes(
-                workspace=workspace,
-                source_tool=source_tool,
-                capture_exceptions=True,
-                action=lambda: runner(
+            def invoke_runner():
+                """在同一份变更快照内运行已授权的文件操作和页面实施。"""
+                return runner(
                     project_plan=state["project_plan"],
                     build_task_plan=state["build_task_plan"],
                     tasks=owner_tasks,
@@ -657,7 +657,13 @@ def _execute_owner_tasks(
                     ),
                     # 即使前端没有订阅工具进度也必须记录写入，文件归属不能依赖 UI 回调。
                     on_tool_activity=record_tool_activity,
-                ),
+                )
+
+            page_repair = owner_tasks[0] if owner == "frontend" and owner_tasks[0].get("approved_page_files") else None
+            captured = capture_agent_file_changes(
+                workspace=workspace, source_tool=source_tool, capture_exceptions=True,
+                action=(lambda: run_approved_page_repair(state, page_repair, mutation_paths, invoke_runner))
+                if page_repair else invoke_runner,
             )
             if captured.error:
                 if is_run_cancelled_error(captured.error):
@@ -1201,6 +1207,8 @@ def _repair_scope_confirmation_payload(repair_task_plan: dict[str, Any]) -> dict
     ]
     additions = [item["addition"]["path"] for item in repair_task_plan.get("requires_user_confirmation", [])
                  if isinstance(item, dict) and isinstance(item.get("addition"), dict)]
+    page_files = [file for item in repair_task_plan.get("requires_user_confirmation", [])
+                  for file in item.get("page_files", [])]
     path_text = "、".join(requested_paths) or "未提供额外路径"
     reason_text = "；".join(reasons) or "修复需要用户批准范围。"
     if additions:
@@ -1210,6 +1218,12 @@ def _repair_scope_confirmation_payload(repair_task_plan: dict[str, Any]) -> dict
             scope_text += f"。其他修复范围：{'、'.join(other_paths)}"
     else:
         scope_text = f"请求修改：{path_text}"
+    if page_files:
+        scope_text = "本次页面修复申请" + page_scope_description(page_files)
+        other_paths = [path for path in requested_paths if path not in {file["path"] for file in page_files}]
+        if other_paths:
+            scope_text += "。其他修复范围：" + "、".join(other_paths)
+        reason_text = f"{reason_text}。批准后自动继续执行"
     return {
         "mode": "repair_scope_confirmation",
         "status": "requires_user_input",
@@ -1217,7 +1231,7 @@ def _repair_scope_confirmation_payload(repair_task_plan: dict[str, Any]) -> dict
         "planId": plan_id,
         "requestedPaths": requested_paths,
         "requestedResources": requested_resources,
-        "reason": f"{scope_text}。{reason_text}" if additions else reason_text,
+        "reason": f"{scope_text}。{reason_text}" if additions or page_files else reason_text,
         "questions": [
             {
                 "id": "repair_scope_confirmation",
@@ -2024,7 +2038,7 @@ def _run_build_scheduler(
         signal in extract_confirmation_answer(request).replace(" ", "")
         for signal in ("拒绝", "不同意", "不批准")
     )
-    has_requested_add = any(isinstance(item, dict) and item.get("addition")
+    has_requested_add = any(isinstance(item, dict) and (item.get("addition") or item.get("page_files"))
                             for item in incoming_repair_task_plan.get("requires_user_confirmation", []))
     approved_scope = scope_confirmation_pending and (
         extract_confirmation_answer(request).replace(" ", "").strip() == "批准修复范围"
@@ -2149,6 +2163,10 @@ def _run_build_scheduler(
         build_task_plan = append_repair_tasks_to_build_plan(
             build_task_plan=build_task_plan,
             repair_task_plan=incoming_repair_task_plan,
+            # 已执行的原范围修复若提出了文件申请，批准后恢复原节点，不创建嵌套修复任务。
+            reset_existing_repair_tasks=approved_scope and any(
+                task.get("approved_page_files") for task in incoming_repair_task_plan["tasks"]
+            ),
         )
 
     tasks = tasks_from_build_task_plan(build_task_plan)

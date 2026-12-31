@@ -132,6 +132,10 @@ class FrontendRetryGuard:
         except (ValueError, TypeError):
             payload = None
         structure = isinstance(payload, dict) and bool(payload.get("acceptance_failures"))
+        # 平台已切回可写步骤，这是一次成功控制，使用独立的页面修复轮次。
+        if (name == "complete_frontend_task" and step == 4 and self.scope.step == 3
+                and structure and payload.get("repair_round") == self.scope.checks.repair_round):
+            structure = False
         failed = denied or result.status == "error" or structure
         if isinstance(payload, dict):
             failed |= payload.get("status") == "error" or payload.get("exit_code", 0) != 0

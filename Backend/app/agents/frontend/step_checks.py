@@ -5,6 +5,12 @@ import os
 from app.agents.guarded_files import file_revision, file_views_match
 from app.services.frontend_step_acceptance import evaluate_frontend_page
 
+MAX_PAGE_REPAIRS = 3
+_IMPLEMENTATION_ERRORS = {
+    "implementation_defect", "implementation_failure", "acceptance_failed", "acceptance_verification_failed",
+    "business_acceptance_failed", "compile_error", "type_error", "runtime_error", "test_failure", "lint_failure", "no_file_changes",
+}
+
 
 class FrontendStepChecks:
     """保存最近的检查证据与读取版本，供 Step 4 核对。"""
@@ -14,6 +20,33 @@ class FrontendStepChecks:
         self.scope = scope
         self.versions: dict[str, tuple | None] = {}
         self.results: list[dict] = []
+        self.repair_round = 0
+        self.repair_findings: list[dict] = []
+
+    def reopen(self, report: dict, failures: list[dict]) -> dict | None:
+        """第四步只记录缺陷，下一轮模型调用在原第三步权限内修复。"""
+        scope = self.scope
+        if (self.repair_round >= MAX_PAGE_REPAIRS or report.get("change_request")
+                or not any(item["operation"] in {"add", "modify", "write"}
+                           for item in scope.current["change_scope"])):
+            return None
+        issues = list(failures)
+        if report.get("status") == "failed" and report.get("failure_category") in _IMPLEMENTATION_ERRORS:
+            issues.append({"rule_id": "FE-PAGE-REVIEW", "status": "failed",
+                           "message": report["failure_reason"][:2000]})
+        if not issues:
+            return None
+        self.repair_round += 1
+        self.repair_findings = issues[:10]
+        # 撤回第三步完成记录，防止交接时把已经被驳回的实现当成完成证据。
+        del scope.evidence[scope.current["id"]][2:]
+        scope.step = 3
+        scope.record("frontend_step_transition", step_transition="repair_frontend_step",
+                     previous_step=4, from_step=4, to_step=3, source="platform",
+                     reason=issues[0]["rule_id"], evidence_ids=[])
+        return {"step": "step_3", "repair_round": self.repair_round, "max_rounds": MAX_PAGE_REPAIRS,
+                "acceptance_failures": self.repair_findings, "writable_files": sorted(scope.writable()),
+                "next_action": "请在原授权内定向修复上述问题，再推进到第四步复验。确需额外文件时说明原因和精确路径。"}
 
     def _version(self, path: str) -> tuple | None:
         """先验证当前读权限，再取得文件版本。"""
@@ -113,3 +146,5 @@ class FrontendStepChecks:
         """释放上一个任务的全部检查证据。"""
         self.versions.clear()
         self.results.clear()
+        self.repair_round = 0
+        self.repair_findings = []

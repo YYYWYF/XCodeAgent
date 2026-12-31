@@ -93,6 +93,27 @@ def _build_failure_repair_prompt(*, repair_input: dict[str, Any]) -> str:
 
     preview_guidance = ""
     diagnosis = ""
+    from app.services.frontend_repair_scope import is_design_page
+
+    page = is_design_page(repair_input.get("original_task") or {})
+    scope_example = (
+        '{"operation": "add|modify|rename", "path": "frontend/src/pages/...", "description": "文件用途"}'
+        if page else
+        '{"operation": "add|modify|delete", "path": "exact parent-authorized path", "description": "bounded change"}'
+    )
+    file_rule = (
+        "前端页面只生成一个修复任务。第四步只读不代表缺少权限。优先在原授权文件中解决，"
+        "例如将 .ts 内的 JSX 移到已有 .tsx，通过回调传给列配置，选择 repair。"
+        "确实无法在原范围内解决时选择 requires_user_confirmation，reason 写清原因，"
+        "repair_tasks[0].change_scope 列出原范围内需修改的文件及所有额外文件。"
+        "仅可申请同一页面目录的私有文件，operation 为 add、modify 或 rename。"
+        "rename 的 from 填原已授权私有文件，path 填同目录新文件，平台执行改名。"
+        "每项 description 写明用途，路径均以 frontend/src/pages/ 开头。禁止删除、重命名入口、跨任务或变更业务契约。"
+        "requested_add 置 null，requested_resources 留空。正式契约本身有误须单独报告。\n\n"
+        if page else
+        "For every repair task, change_scope must list only the exact files this repair "
+        "attempt needs to add, modify, or delete inside the parent authorization. "
+    )
     if "diagnosis_sources" in repair_input:
         diagnosis = (
             "首先判断在正式要求、当前任务职责、文件授权、依赖和验收均不改变的前提下，正确实现能否通过。"
@@ -158,7 +179,7 @@ def _build_failure_repair_prompt(*, repair_input: dict[str, Any]) -> str:
         "    {\n"
         '      "title": "repair task title",\n'
         '      "description": "what the code runner should fix",\n'
-        '      "change_scope": [{"operation": "add|modify|delete", "path": "exact parent-authorized path", "description": "bounded change"}]\n'
+        f'      "change_scope": [{scope_example}]\n'
         "    }\n"
         "  ],\n"
         '  "reason": "required when confirmation or terminal failure is selected",\n'
@@ -179,8 +200,7 @@ def _build_failure_repair_prompt(*, repair_input: dict[str, Any]) -> str:
         "Choose terminal_failure when the failure is not actionable with the provided evidence or the repair budget is "
         "exhausted. Choose repair only when the repair can be delegated as one "
         "or more bounded implementation tasks.\n\n"
-        "For every repair task, change_scope must list only the exact files this repair "
-        "attempt needs to add, modify, or delete inside the parent authorization. Do not "
+        f"{file_rule}Do not "
         "return acceptance_criteria, acceptance_checks, business_acceptance_checks, "
         "verification_commands, or evidence: the platform recompiles attempt-specific "
         "engineering checks and inherits the parent task's business checks exactly.\n\n"

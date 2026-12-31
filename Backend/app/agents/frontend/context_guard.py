@@ -158,6 +158,9 @@ class FrontendContextGuard(_DeepAgentsSummarizationMiddleware):
             "只读核对；平台检查按文件版本复用，提交 complete_frontend_task。" if scope.step == 4 else
             "完成必要实施及验收后立即提交正式 task_results。"
         )
+        if scope.checks.repair_findings:
+            state.update(repair_round=scope.checks.repair_round, repair_findings=scope.checks.repair_findings,
+                         next_action="在当前可写文件中修复退回的问题，完成后重新推进并验收。")
         result_instruction = ""
         if not visible_packet:
             result_instruction = (

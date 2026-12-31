@@ -186,7 +186,7 @@ class FrontendTaskExecutionScope:
             )
 
     def transition(self, name: str, arguments: dict) -> dict:
-        """仅接受当前页面的相邻推进和第四步正式结果。"""
+        """接受当前页面相邻推进和第四步结果，仅由平台决定是否退回第三步。"""
         with self.lock:
             self.retry.check()
             task_id = arguments.get("task_id")
@@ -207,6 +207,7 @@ class FrontendTaskExecutionScope:
                     if failed and not arguments.get("defer_to_repair"):
                         return {"step": f"step_{previous}", "acceptance_failures": failed[:10]}
                 self.evidence[task_id].append(evidence)
+                self.checks.repair_findings = []
                 self.step += 1
             elif name == "complete_frontend_task" and previous == 4:
                 for field in ("status", "summary", "failure_category", "failure_reason"):
@@ -225,9 +226,16 @@ class FrontendTaskExecutionScope:
                     findings = [*self.checks.final(), *self.checks.design_findings()]
                     failed = [item for item in findings if item["status"] == "failed"
                               and item["rule_id"] in {"FE-PAGE-STRUCTURE", "FE-DESIGN-CONSISTENCY"}]
-                    if failed and status != "failed":
-                        return {"step": "step_4", "acceptance_failures": failed[:10],
-                                "next_action": "以 failed 完成本任务，由现有 Repair 处理。"}
+                    if correction := self.checks.reopen(arguments, failed):
+                        return correction
+                    if failed and not change:
+                        # 用实际检查证据交给修复规划，避免把额度耗尽误判为控制工具故障。
+                        status = "failed"
+                        reason = "；".join(f"{item['rule_id']} {item['message']}" for item in failed[:10])
+                        detail = arguments.get("failure_reason") or ""
+                        arguments = {**arguments, "status": status, "summary": "页面验收未通过",
+                                     "failure_category": "acceptance_verification_failed",
+                                     "failure_reason": f"{reason}。{detail}".strip()}
                 self.completed_reports[task_id] = {
                     key: value.strip() if isinstance(value, str) else deepcopy(value)
                     for key, value in arguments.items()
