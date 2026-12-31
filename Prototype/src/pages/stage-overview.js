@@ -68,8 +68,8 @@ function overviewRows() {
     ].join('');
   }
   if (phase === 1) {
-    const contracts = ['bindings','generate','review','confirmed'].includes(journey.stage) ? journey.apiInventory : [];
-    const status = {config:'技术配置', 'inventory-review':'核对清单', bindings:'API 契约设计', generate:'生成中', review:'待确认', confirmed:'已完成'};
+    const contracts = ['bindings','review','confirmed'].includes(journey.stage) ? journey.apiInventory : [];
+    const status = {config:'技术配置', 'inventory-review':'核对清单', bindings:'API 契约设计', review:'待确认', confirmed:'已完成'};
     return [
       row('文档','技术规划','doc:technical',status[journey.stage],openButton('doc:technical')),
       ...contracts.map(api => row('API 契约',api.name,'contract:' + api.id,
@@ -111,6 +111,7 @@ function nextBlock() {
   if (phase === 1) {
     const journey = state.dataJourney;
     if (journey.requirementChange) return stepBlock('确认需求变更','',openButton('doc:requirement','查看变更'));
+    if (journey.stage === 'confirmed') return stepBlock('技术规划已确认', '', '<button type="button" class="primary" data-action="plan-next">进入开发阶段 →</button>');
     const pending = journey.stage === 'bindings' && journey.apiInventory.find(api => contractProgress(state,api) !== 'done');
     return pending ? stepBlock('继续设计契约','',openButton('contract:' + pending.id,safe(pending.name) + ' →'))
       : stepBlock('技术规划','',openButton('doc:technical','打开技术规划 →'));

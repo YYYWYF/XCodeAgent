@@ -23,7 +23,8 @@ python Prototype/start.py
 
 ## 代码组织
 
-- `index.html` 加载样式和统一入口 `src/app.js`。欢迎页交互、创建表单与工作台在同一次页面加载中初始化，创建应用直接在当前页面进入工作台。
+- `start.py` 在请求首页时把样式和原生 ES 模块映射内嵌到 HTML 中，刷新即可读取最新源码。欢迎页、新建弹框与工作台共用 `src/app.js` 的路由和事件处理。
+- `src/` 和 `showcase/` 中的静态导入使用单行相对路径写法（如 `import { state } from './state.js';`）。按需请求的文件和第三方库用 `document.baseURI` 定位，因为内嵌模块没有文件目录。
 - `src/router.js` 解析 URL 的 hash，`src/app.js` 负责页面渲染和事件委托，`src/*-actions.js` 处理具体操作。
 - `src/pages/` 存放页面模块，`src/components/` 存放可复用组件。
 - `src/state.js` 管理共享状态，`src/data/` 存放数据模型，`showcase/` 存放演示脚本和示例数据。

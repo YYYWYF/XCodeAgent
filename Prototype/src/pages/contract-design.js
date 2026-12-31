@@ -134,6 +134,7 @@ function conflictCard(api,conflict) {
     {value:'change',label:`以${conflict.kind === 'feed' ? '外部 API' : '存量表'}为准，修改需求文档`}
   ];
   return agentHeader(1) + clarificationFormCard(question,excerpts,options,{
+    selected:'replace',
     attributes:`id="contract-clarification-form" data-id="${safe(api.id)}"`
   });
 }

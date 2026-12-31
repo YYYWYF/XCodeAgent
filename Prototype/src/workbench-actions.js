@@ -323,7 +323,11 @@ export function handleAction(name, render, button) {
       enterPhase(1);
       break;
     case 'plan-confirm':
-      if (state.dataJourney && !confirmDataPlan()) return;
+      if (state.phase !== 1 || state.dataJourney?.stage !== 'review' || !confirmDataPlan()) return;
+      state.drawer = null;
+      break;
+    case 'plan-next':
+      if (state.phase !== 1 || state.dataJourney?.stage !== 'confirmed' || !state.dataJourney.confirmed) return;
       enterPhase(2);
       break;
     case 'mapping-source': toast('数据来源由技术规划确定；如需更换，请在计划阶段调整数据来源。'); return;

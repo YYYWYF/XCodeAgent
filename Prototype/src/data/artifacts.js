@@ -109,7 +109,7 @@ export function artifactTree(state) {
   const phase = state.reached >= 2 ? state.reached : state.phase;
   const journey = state.dataJourney;
   // 技术规划确认后才列出页面和接口，设计稿按设计进度独立展示。
-  const plannedArtifacts = phase > 0 && Boolean(journey?.confirmed);
+  const plannedArtifacts = phase >= 2 && Boolean(journey?.confirmed);
   const groups = [];
   const materials = materialKinds.flatMap(([kind, label]) => {
     const material = state.requirementImport?.materials[kind];
@@ -152,7 +152,7 @@ export function artifactTree(state) {
       }))
     });
   }
-  if (phase < 2 && journey?.apiInventory.length && ['bindings','generate','review','confirmed'].includes(journey.stage)) {
+  if (phase < 2 && journey?.apiInventory.length && ['bindings','review','confirmed'].includes(journey.stage)) {
     const children = journey.pages.map(page => {
       const nodes = journey.apiInventory.filter(api => api.pageId === page.id).map(api => ({
         key:'contract:' + api.id, name:api.name, icon:'api', dot:contractProgress(state,api)

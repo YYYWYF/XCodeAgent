@@ -189,7 +189,7 @@ export async function readOpenApi(file) {
     try { root = JSON.parse(source); }
     catch { throw new Error('JSON 格式有误，请检查文档后重新选择。'); }
   } else {
-    const {load,CORE_SCHEMA} = await import('../../vendor/js-yaml.mjs');
+    const {load,CORE_SCHEMA} = await import(new URL('vendor/js-yaml.mjs', document.baseURI).href);
     try { root = load(source,{schema:CORE_SCHEMA,maxDepth:40}); }
     catch (error) { throw new Error(`YAML 格式有误${error.mark ? `（第 ${error.mark.line + 1} 行）` : ''}，请检查后重试。`); }
   }

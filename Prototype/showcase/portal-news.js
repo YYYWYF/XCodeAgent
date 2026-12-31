@@ -80,7 +80,7 @@ export const portalNewsOpenApiDocument = {
   name:'portal-news-openapi.yaml',
   // 读取演示文档，交给正常的文件解析流程生成预览。
   async read() {
-    const response = await fetch(new URL('./' + this.name,import.meta.url));
+    const response = await fetch(new URL('showcase/' + this.name, document.baseURI));
     if (!response.ok) throw new Error('无法读取案例文档，请重新选择文件。');
     return new File([await response.blob()],this.name);
   }

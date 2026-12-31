@@ -7,7 +7,7 @@ import { bindThemePicker } from './data-journey-create.js';
 import { home, refreshHome, showcaseProject } from './home.js';
 import { openWorkspace } from './open-workspace.js';
 
-// 欢迎页与弹框由轻量入口和工作台共用，交接时保留当前表单和所选附件。
+// 同一弹框重绘时保留已填内容和附件，只在切换入口时重建表单。
 export function renderWelcome(app, route) {
   const showcase = route === 'create' && isShowcaseCreation();
   const view = showcase ? 'showcase' : route;
