@@ -258,6 +258,7 @@ import {
   recoveryNoticeIsInline,
   prioritizedConnection,
   latestConversationFailure,
+  planningConversationFallbackFailure,
   workbenchRecoveryCoveredByExecution
 } from './globalFallbackState'
 import { planningConnectionForSession, planningFailureStateForSession, planningSnapshotForStage } from './planningFailureScope'
@@ -3978,7 +3979,7 @@ export default function AiChatPanel({
         ? sessionPlanningFailureState?.syncError ||
           planningError ||
           sessionPlanningFailureState?.recoveryActionError ||
-          (sessionPlanningFailureState ? latestConversationFailure(messages) : undefined)
+          planningConversationFallbackFailure(messages, sessionPlanningFailureState)
         : error ||
           (previewRuntime.repairSession ? undefined : latestConversationFailure(messages))
       : undefined)

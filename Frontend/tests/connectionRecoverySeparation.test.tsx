@@ -31,6 +31,7 @@ import {
   conversationUsesWorkflowRecovery,
   acceptancePreviewCanFocus,
   latestConversationFailure,
+  planningConversationFallbackFailure,
   NO_RECOVERY_ENTRY_ERROR,
   workbenchRecoveryCoveredByExecution
 } from '../src/renderer/src/components/AiChatPanel/globalFallbackState'
@@ -40,7 +41,10 @@ import {
   failConnectionRequest,
   initialConnectionState
 } from '../src/renderer/src/service/connectionState'
-import { latestApplicationLifecycle } from '../src/renderer/src/service/activeApplicationPlanning'
+import {
+  latestApplicationLifecycle,
+  reduceApplicationPlanningCurrentState
+} from '../src/renderer/src/service/activeApplicationPlanning'
 import type {
   ApplicationLifecycle,
   ExecutionRecoveryCandidate,
@@ -365,4 +369,77 @@ test('验收预览在断线、恢复候选或错误出现时让出分栏，入�
   assert.equal(acceptancePreviewCanFocus('acceptance', true, false, 'awaiting_acceptance'), true)
   assert.equal(acceptancePreviewCanFocus('acceptance', false, false, 'awaiting_acceptance'), false)
   assert.equal(acceptancePreviewCanFocus('build', true, false, 'awaiting_acceptance'), false)
+})
+
+test('规划进入正常待用户确认门后清理过期错误，且不再回捞历史失败聊天消息常驻覆盖产物区', () => {
+  const staleError = 'Workflow failed: ValueError: 需求、应用能力或参考材料已变化，请基于当前输入重新提交。'
+  const failedMessage = { id: 1, role: 'assistant' as const, content: '', createdAt: 1, error: staleError }
+  const baseState: ApplicationPlanningCurrentState = {
+    application: { id: 'app-1', appName: '五子棋', workspaceRoot: '/tmp/gobang' } as ApplicationPlanningCurrentState['application'],
+    threadId: 'thread-1',
+    transportState: 'idle',
+    connection: initialConnectionState(true),
+    error: staleError,
+    recoveryActionError: '旧重试失败',
+    workflow: {
+      runId: 'run-failed',
+      threadId: 'thread-1',
+      events: [],
+      summary: { status: 'failed', phase: 'requirements', message: staleError }
+    }
+  }
+
+  // 1. 权威规划仍处于 failed 时，允许继续通过最新聊天失败兜底提示。
+  assert.equal(planningConversationFallbackFailure([failedMessage], baseState), staleError)
+
+  // 2. 流式收到正常的 UI 设计稿确认门（requires_user_input / awaiting_user）后，自动清空旧 error 与 recoveryActionError，且不再回捞历史失败消息。
+  const uiAwaitingWorkflow = {
+    runId: 'run-ui',
+    threadId: 'thread-1',
+    events: [],
+    summary: { status: 'requires_user_input' as const, phase: 'ui_confirmation' },
+    state: {
+      phase: 'ui_confirmation',
+      clarification: { mode: 'ui_design_confirmation' },
+      applicationPlanningRecovery: {
+        schemaVersion: 'application-planning-recovery.v1',
+        classification: 'awaiting_user',
+        threadId: 'thread-1',
+        sourceRunId: 'run-ui',
+        reasonCode: 'AWAITING_USER_CONFIRMATION',
+        message: '等待用户确认 UI 设计稿。',
+        canContinue: false,
+        userActionRequired: true,
+        inputCommitted: true
+      }
+    }
+  }
+  const recovered = reduceApplicationPlanningCurrentState(baseState, {
+    type: 'workflow_received',
+    applicationId: 'app-1',
+    threadId: 'thread-1',
+    workflow: uiAwaitingWorkflow
+  })
+  assert.equal(recovered.error, undefined)
+  assert.equal(recovered.recoveryActionError, undefined)
+  assert.equal(planningConversationFallbackFailure([failedMessage], recovered), undefined)
+
+  // 3. 技术规划生成校验失败（mode=technical_plan_generation_error）不属于正常确认门，不清除错误也不屏蔽兜底。
+  const techFailState = reduceApplicationPlanningCurrentState(baseState, {
+    type: 'workflow_received',
+    applicationId: 'app-1',
+    threadId: 'thread-1',
+    workflow: {
+      runId: 'run-tech-fail',
+      threadId: 'thread-1',
+      events: [],
+      summary: { status: 'requires_user_input', phase: 'technical_planning' },
+      state: {
+        phase: 'technical_planning',
+        clarification: { mode: 'technical_plan_generation_error', errors: ['缺少接口'] }
+      }
+    }
+  })
+  assert.equal(techFailState.error, staleError)
+  assert.equal(planningConversationFallbackFailure([failedMessage], techFailState), staleError)
 })

@@ -1,4 +1,8 @@
 import { currentBuildFailureMessage } from '../../service/buildFailureMessage'
+import {
+  isHealthyPlanningAwaitingUser,
+  type ApplicationPlanningCurrentState
+} from '../../service/activeApplicationPlanning'
 import type { PlanExecutionMode } from './planExecutionMode'
 import type { AgentChatMessage } from './types'
 import { parseRecoveryFailureDiagnostic } from '../../service/recoveryActionPlan'
@@ -75,6 +79,27 @@ export function latestConversationFailure(messages: AgentChatMessage[]): string 
       latest.error?.trim() || workflow.summary.message?.trim() || '任务执行失败，请查看执行记录后重试。'
   }
   return latest.error?.trim() || undefined
+}
+
+/**
+ * 规划阶段的对话失败兜底：当权威规划状态已进入正常的 awaiting_user（如需求/UI 确认门）或 completed 时，
+ * 业务确认界面即为唯一控制面，不再从历史聊天记录回捞旧失败消息常驻覆盖产物区。
+ */
+export function planningConversationFallbackFailure(
+  messages: AgentChatMessage[],
+  planningState?: ApplicationPlanningCurrentState
+): string | undefined {
+  if (!planningState) return undefined
+  const workflow = planningState.workflow
+  const recovery = planningState.recovery
+  if (isHealthyPlanningAwaitingUser(workflow, recovery)) return undefined
+  if (
+    workflow?.summary.status === 'completed' &&
+    (!recovery || recovery.classification === 'completed' || recovery.classification === 'awaiting_user')
+  ) {
+    return undefined
+  }
+  return latestConversationFailure(messages)
 }
 
 /** 当前工作台执行或恢复请求正在运行时隐藏旧失败入口。 */

@@ -300,6 +300,18 @@ function recoverablePlanningFailureMessage(
   return '上一次计划执行失败。'
 }
 
+/** 判断规划状态是否已处于正常的待用户确认门（排除技术规划生成失败等错误确认态）。 */
+export function isHealthyPlanningAwaitingUser(
+  workflow?: WorkflowRunPayload,
+  recovery?: ApplicationPlanningRecoveryProjection
+): boolean {
+  if (workflow?.summary.status !== 'requires_user_input') return false
+  const clarificationMode = (workflow.state?.clarification as { mode?: string } | undefined)?.mode
+  if (clarificationMode === 'technical_plan_generation_error') return false
+  if (!recovery) return true
+  return recovery.classification === 'awaiting_user' || recovery.recoveryActionPlan?.status === 'awaiting_user'
+}
+
 /** 合并当前节点现场及其恢复状态；旧继续入口不由 Run 身份决定是否保留。 */
 function reducePlanningWorkflow(
   current: ApplicationPlanningCurrentState,
@@ -326,7 +338,9 @@ function reducePlanningWorkflow(
   }
   const mergedWorkflow = retainApplicationPlanningInterrupt(current.workflow, workflow)
   if (mergedWorkflow === current.workflow) return current
+  const recovery = applicationPlanningRecoveryProjection(mergedWorkflow)
   const completed = planningWorkflowStage(mergedWorkflow) === 'ready_for_workbench'
+  const healthyAwaitingUser = isHealthyPlanningAwaitingUser(mergedWorkflow, recovery)
   return {
     ...current,
     connection: completeConnectionRequest(
@@ -335,9 +349,9 @@ function reducePlanningWorkflow(
     ),
     workflow: mergedWorkflow,
     awaitingInitialRequest: false,
-    // 当前帧携带的恢复事实随节点一起接管；没有恢复动作就撤下旧入口。
-    recovery: applicationPlanningRecoveryProjection(mergedWorkflow),
-    ...(completed ? { error: undefined, recoveryActionError: undefined } : {}),
+    // 当前帧携带的恢复事实随节点一起接管；进入正常确认门或完成阶段时同步清理过期错误。
+    recovery,
+    ...(completed || healthyAwaitingUser ? { error: undefined, recoveryActionError: undefined } : {}),
     checkpointMissing: false
   }
 }
