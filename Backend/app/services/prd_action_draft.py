@@ -2,6 +2,9 @@
 
 import re
 
+from app.services.prd_action_results import (
+    NEGATIVE_CONFIRM, check_confirmation_scope, confirmation_note, destination, local_feedback, unresolved_navigation,
+)
 from app.services.prd_catalog import Catalog, ending, unique
 from app.services.prd_inline import ARROW, CODE, identified_text, marker_label
 from app.services.prd_page_repair import coverage_evidence, missing_features
@@ -9,21 +12,7 @@ from app.services.prd_page_repair import coverage_evidence, missing_features
 TOP = re.compile(rf"^- (业务操作|组合操作|页面跳转) ({CODE}) (.+)")
 NAV = re.compile(rf"^- 页面跳转 ({CODE}) (.+?)\s*{ARROW}\s*({CODE})\s*$")
 CHILD = re.compile(r"^ {2,4}- (成功后|失败后|需确认|需要?二次确认)(?:[：:]\s*(.+))?$")
-
-
-def _destination(value: str, catalog: Catalog) -> str:
-    """优先取箭头明确指定的目标，纯名称只接受唯一、完整的目的地。"""
-    arrow = re.fullmatch(rf"(.+?)\s*{ARROW}\s*(.+)", value)
-    if arrow:
-        if re.fullmatch(CODE, arrow[2]):
-            return value
-        key = unique(catalog.pages, arrow[2])
-    else:
-        verb = re.fullmatch(r"(?:进入|返回|打开|前往|跳转到)\s*(.+?)(?:并刷新)?[。.]?", value)
-        key = unique(catalog.pages, verb[1]) if verb else ""
-    if not key:
-        return value
-    return (arrow[1] if arrow else value) + f" → `{key}`"
+NO_CONFIRM = re.compile(r"^ {2,4}- (" + NEGATIVE_CONFIRM.pattern + r"[。.]?)$")
 
 
 def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
@@ -32,16 +21,17 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
     if not head:
         return
     kind, value = head.groups()
+    value = value.strip()
     ref = identified_text(value)
     if ref:
         _, key, detail = ref
-    elif value.startswith(("`", "**")):
+    elif value.startswith(("`", "**")) or re.match(r"^[a-z][a-zA-Z0-9_-]*(?=\s|[:：]|$)", value):
         return
     else:
         key, detail = catalog.allocate("act"), value
     tail = ending(lines[n])
     if kind in {"页面跳转", "跳转"}:
-        target = _destination(detail, catalog)
+        target = destination(detail, catalog)
         if kind == "跳转" or not ref or target != detail:
             lines[n] = f"- 页面跳转 `{key}` {target}" + tail
         return
@@ -51,11 +41,20 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
         return
     options = {}
     j = n+1
-    while j < len(lines) and (child := CHILD.fullmatch(lines[j].rstrip())):
+    while j < len(lines):
+        row = lines[j].rstrip()
+        if negative := NO_CONFIRM.fullmatch(row):
+            if "无需确认" in options:
+                return
+            options["无需确认"] = negative[1]
+            j += 1
+            continue
+        if not (child := CHILD.fullmatch(row)):
+            break
         label = re.sub("需要?二次确认", "需确认", child[1])
-        if label in options or (label == "需确认") == bool(child[2]):
+        if label in options or (label != "需确认" and not child[2]):
             return
-        options[label] = child[2]
+        options[label] = confirmation_note(child[2], j+1) if label == "需确认" and child[2] else child[2]
         j += 1
     # 单独的必填声明是当前动作的文字约束，不能把它误当组合步骤或另一个操作。
     if kind == "操作" and not options and j < len(lines) and not re.search(ARROW, detail):
@@ -68,11 +67,11 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
         # 只有描述整句为“进入唯一页面”时才是纯跳转，保留操作名以供权限和重复入口核对。
         title, sep, effect = detail.partition("：")
         if sep and not re.search(r"需确认|提交|保存|删除|校验|成功|失败|取消", title):
-            target = _destination(effect, catalog)
+            target = destination(effect, catalog)
             if target != effect and not re.search(ARROW, effect):
                 lines[n] = f"- 页面跳转 `{key}` {title}：{target}" + tail
                 return
-    if kind == "操作" and not options and re.search(ARROW, detail):
+    if kind == "操作" and not options and re.search(ARROW, detail) and not local_feedback(detail):
         arrow_match = re.fullmatch(rf"(.+?)\s*{ARROW}\s*(.+)", detail)
         rhs = arrow_match[2].strip() if arrow_match else ""
         # 仅当箭头右侧是反引号 ID 或已规划页面名称时视作页面跳转；
@@ -81,8 +80,10 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
         if is_page_target:
             if re.search(r"(?:进入|返回|打开|前往|查看|跳转)", detail) and not re.search(
                     r"提交|保存|删除|修改|审核|校验|成功|失败|取消", detail):
-                lines[n] = f"- 页面跳转 `{key}` " + _destination(detail, catalog) + tail
+                lines[n] = f"- 页面跳转 `{key}` " + destination(detail, catalog) + tail
             # 含副作用但未声明跳转条件的简写保留给校验，禁止丢掉目标。
+            return
+        if "`" in rhs or re.search(r"跳转|进入|前往|返回", detail):
             return
         detail = re.sub(rf"\s*{ARROW}\s*", "，", detail)
     if not options and kind == "业务操作" and ref:
@@ -99,8 +100,11 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
         return
     runiu = f" {marker}" if marker in detail else ""
     detail = detail.replace(marker, "").strip()
+    if note := options.get("需确认"):
+        # 将确认弹窗的说明放回动作主行，失败和成功仍由原有步骤编译逻辑处理。
+        detail = detail[:-1] + note + detail[-1] if detail.endswith(("。", ".")) else detail + note
     # “操作名：二次确认后执行”是明确前置条件，句中的条件、否定或后置提示不能强制提升。
-    positive = re.match(r"^(?:[^，。：:；]{1,24}[：:]\s*)?(?:用户)?(?:二次确认后|弹出二次确认[，,；;]确认后|确认后(?:执行|将|进行|提交|完成))", detail)
+    positive = re.match(r"^(?:[^，。：:；]{1,24}[：:]\s*)?(?:用户)?(?:二次确认后|弹出二次确认[，,；;]确认后|(?:需要?)?确认后(?:执行|将|进行|提交|完成))", detail)
     if not positive and "确认后" in detail:
         before_confirm = detail.split("确认后", 1)[0]
         if (not re.search(r"不|无|免|仅|当|如|若|条件|可能|取消|失败|需确认", before_confirm)
@@ -108,20 +112,30 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
             positive = True
     if not positive and not re.search(r"不|无|免|仅|当|如|若|条件|可能|取消|失败|需确认", detail):
         positive = re.fullmatch(r"[^，。：:；]{1,24}[：:]\s*发起[\u3400-\u9fff]{1,20}并进行(?:二次)?确认[。.]?", detail)
+    if not positive:
+        positive = re.fullmatch(r"[^，。：:；]{1,24}[：:]\s*(?:需要?|须)(?:二次)?确认[。.]?", detail)
+    if positive and re.search(r"[：:]", detail):
+        check_confirmation_scope(re.split(r"[：:]", detail, maxsplit=1)[0], n+1)
     needs = "需确认 " if "需确认" in options or detail.startswith("需确认 ") or positive else ""
     detail = detail.removeprefix("需确认 ")
     if not detail:
         return
+    if "无需确认" in options:
+        detail += ("" if detail.endswith(("。", "；")) else "；") + options["无需确认"]
     effect = detail
     if "失败后" in options:
         effect += ("" if effect.endswith(("。", "，", "；")) else "，") + "失败后" + options["失败后"]
     success = options.get("成功后")
     if success:
-        target = _destination(success, catalog)
-        if re.search(ARROW, target):
+        # 明确的状态值变化不能因状态值和某页同名而变成页面跳转。
+        feedback = local_feedback(success)
+        target = success if feedback and re.search(ARROW, success) else destination(success, catalog)
+        local = feedback and target == success
+        if not local and re.search(ARROW, target):
             if needs:
                 # 顶层保留完整条件及确认标记，首个业务步骤不重复要求确认。
-                effect = re.sub(r"(^|[：:])(?:用户)?(?:弹出二次确认[，,；;])?(?:二次)?确认后", r"\1", effect, count=1)
+                effect = re.sub(r"(^|[：:])(?:用户)?(?:弹出二次确认[，,；;])?(?:需要?)?(?:二次)?确认后", r"\1", effect, count=1)
+                effect = re.sub(r"^([^，。：:；]{1,24})[：:]\s*(?:需要?|须)(?:二次)?确认(?=[，。；]|$)", r"\1", effect)
                 # 顶层已明确二次确认，首步仍保留执行角色，避免重复标记。
                 effect = re.sub(r"([：:])([\u3400-\u9fff]{1,10}员)确认后(?=提交|执行|批准|完成)", r"\1\2", effect, count=1)
                 if positive and re.search(r"并进行(?:二次)?确认[。.]?$", detail):
@@ -133,10 +147,7 @@ def _expand(lines: list[str], n: int, catalog: Catalog) -> None:
                     f"  2. 页面跳转 `{catalog.allocate('step')}` 成功后{target}"]
             lines[n:j] = [(tail or "\n").join(rows) + ending(lines[j-1])]
             return
-        modal_outcome = re.match(r"打开[^。；]*弹窗", success) and not re.search(r"进入|返回|前往|跳转到", success)
-        # 无页面箭头的“打开……弹窗”是当前页反馈，不能当成缺少目标的页面跳转。
-        if (re.match(r"(?:进入|返回|打开|前往|跳转到)", success)
-                and not re.fullmatch(r"进入.+(?:状态|阶段|流程)[。.]?", success) and not modal_outcome):
+        if not local and unresolved_navigation(success):
             return
         effect += ("" if effect.endswith(("。", "，", "；")) else "，") + "成功后" + success
     lines[n:j] = [f"- 业务操作 `{key}` {needs}{effect}{runiu}" + ending(lines[j-1])]

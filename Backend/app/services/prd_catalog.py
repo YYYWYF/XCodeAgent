@@ -170,17 +170,17 @@ def prepare_catalog(lines: list[str], *, generic: bool) -> Catalog:
             # 仅在后面紧跟明确的验收条目时拆开行尾标记，保留全部业务正文和原换行。
             nl = ending(line)
             lines[n] = marker[1] + nl + "验收项" + nl
-        elif check := re.fullmatch(r"(?:[-*+]|\d+[.)])\s+验收[：: ]*(.+)", line.rstrip()):
+        elif check := re.fullmatch(r"(?:[-*+]|\d+[.)])\s+验收(?:[：: ]+|(?=`))(.+)", line.rstrip()):
             # 简写标记后的整段都是业务内容，开头引用的角色或数值也必须保留。
             lines[n] = f"- `{catalog.allocate('check')}` {check[1]}" + ending(line)
     _simple_acceptance(lines, groups["功能需求"], catalog)
     # 跨页验收整节明确为纯文字列表时，按首稿中已有的顺序编号，绝不改写显式 ID。
     scenes = groups["跨页验收"]
     plain = all(re.match(r"^- [\u3400-\u9fff]", lines[i]) and
-                not re.match(r"^- (?:无[。.]?\s*$|待定|待补|说明[：:]|示例[：:])", lines[i])
+                not re.match(r"^- (?:无(?:跨页(?:场景|验收项?))?[。.]*\s*$|场景[：:]?\s*$|暂无|不适用|待定|待补|说明[：:]|示例[：:])", lines[i])
                 for i in scenes)
     for n in scenes:
-        scene = re.fullmatch(r"(?:[-*+]|\d+[.)])\s+场景[：: ]*(.+)", lines[n].rstrip())
+        scene = re.fullmatch(r"(?:[-*+]|\d+[.)])\s+场景(?:[：: ]+|(?=`))(.+)", lines[n].rstrip())
         if plain and not scene:
             scene = re.fullmatch(r"- (.+)", lines[n].rstrip())
         if scene:

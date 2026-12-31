@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from app.services.prd_catalog import ending, unique
+from app.services.prd_format import grant_cell
 from app.services.prd_inline import ARROW, CODE, ID
 from app.services.prd_parser import ParsedPrd, parse_prd
 
@@ -129,7 +130,7 @@ def compile_intents(lines: list[str], start: int, end: int) -> list[str] | None:
     grants, views = {}, []
     for n, match in rows:
         kind, subject, raw = match.groups()
-        ids, cell = _allowed(raw.strip(), roles, n+1)
+        ids, cell = _allowed(grant_cell(raw.strip()), roles, n+1)
         binding, target, ref = _bind(doc, operations, kind or "", subject, n+1)
         if binding == "只读":
             views.append((n, target, set(ids)))

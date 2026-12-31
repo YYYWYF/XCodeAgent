@@ -14,6 +14,7 @@ from app.graph.nodes.merged_prd import generate_document, review_document
 from app.services.planning_retry_strategy import next_retry
 from app.services.prd_repair_draft import RepairDraft, _failed, prepare_repair_retry
 from app.services.prd_repair_issues import diagnose
+from app.services.retry_guidance import RetryGuidance, bind_retry_guidance
 from app.workspace.prd_documents import PRD, REJECTED_PRD, prepare_prd, read_prd
 from tests.test_merged_prd import MARKDOWN, revision_message, setup_workspace
 from tests.test_prd_generation import chunk, segments
@@ -125,20 +126,83 @@ class PrdRetryStrategyTest(TestCase):
         self.editor.stream.assert_called_once()
         self.assertEqual(self.model.invoke.call_count, 2)
 
-    def test_invalid_section_cannot_change_target_and_next_click_regenerates(self):
-        """拒绝改动跳转目的地，本次不做额外生成，下一次点击才按诊断重新生成。"""
-        self.editor.stream.return_value = chunk(MISSING)
+    def test_retry_with_advice_keeps_error_and_failed_text(self):
+        """建议不改变重试依据，重启后仍将错误、问题稿和建议一起交给章节修复。"""
+        self.fail_page()
+        _failed.pop((self.root, "test", "first"))
+        self.model.invoke.return_value = AIMessage(content=PAGE)
+        with bind_retry_guidance(RetryGuidance("requirements", "检查遗漏的金额", "上次章节失败")):
+            result = self.retry()
+        prompt = self.model.invoke.call_args.args[0]
+        for value in (MISSING, "上次章节失败", "检查遗漏的金额"):
+            self.assertIn(value, prompt)
+        self.assertNotIn("检查遗漏的金额", repr(result))
+        self.assertFalse(result["requirements_confirmed"])
+
+    def test_confirmation_continuation_on_guided_retry(self):
+        """以前失败的确认续行现在可直接回读，带建议时仅复核，保留条件、原文及确认门。"""
+        note = "对局进行中点击重新开始时需二次确认，确认后执行重置"
+        text = MARKDOWN.replace("# 权限要求", "- 业务操作 `restart_game` 重新开始：重置棋盘\n  需确认：" + note + "\n# 权限要求")
+        self.editor.stream.return_value = chunk(text)
+        with patch("app.graph.nodes.merged_prd.repair_generated", side_effect=ValueError("操作格式无效")):
+            with self.assertRaisesRegex(ValueError, "操作格式无效"):
+                generate_document(self.state)
+        self.editor.invoke.return_value = tool("CheckPrdEvidence", evidence={"1": note})
+        with bind_retry_guidance(RetryGuidance("requirements", "保留重置条件", "操作格式无效")):
+            result = self.retry()
+        self.editor.invoke.assert_called_once()
+        for value in (text, "操作格式无效", "保留重置条件"):
+            self.assertIn(value, self.editor.invoke.call_args.args[0])
+        self.assertFalse(result["prd_review_notes"])
+        self.assertFalse(result["requirements_confirmed"])
+        saved = read_prd(self.root / "drafts")
+        self.assertEqual(saved.text, text)
+        action = saved.plan["pages"][1]["actions"][-1]
+        self.assertTrue(action["requiresConfirmation"])
+        self.assertIn(note, action["description"])
+        for invalid in ("无需确认", "否", "仅超限时", note + "\n  需确认：重复"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                prepare_prd(self.root, text.replace(note, invalid))
+
+    def test_invalid_section_cannot_change_target_and_auto_regenerates(self):
+        """拒绝篡改跳转目的地的章节，自动按原稿和诊断重生成，成功仍要联合确认。"""
+        self.editor.stream.side_effect = [chunk(MISSING), chunk(MARKDOWN)]
         self.editor.invoke.return_value = revision_message()
         self.model.invoke.return_value = AIMessage(content=PAGE.replace("→ `list_page`", "→ `form_page`"))
-        with self.assertRaisesRegex(ValueError, "重试将重新生成需求文档.*跳转目标"):
-            generate_document(self.state)
-        self.editor.stream.assert_called_once()
-        self.assertEqual((self.root / "drafts" / REJECTED_PRD).read_bytes(), MISSING.encode())
-        self.assertEqual(json.loads(self.record.read_bytes())["draft"]["candidate"], MISSING)
-        self.editor.stream.return_value = chunk(MARKDOWN)
-        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.assertFalse(generate_document(self.state)["requirements_confirmed"])
+        prompt = self.editor.stream.call_args.args[0]
+        self.assertIn(MISSING, prompt)
+        self.assertIn("不能改变已有跳转目标", prompt)
+        self.assertEqual(read_prd(self.root / "drafts").text, MARKDOWN)
+        self.assertFalse(self.record.exists())
         self.assertEqual(self.editor.stream.call_count, 2)
         self.model.invoke.assert_called_once()
+
+    def test_three_retries_then_manual_resume(self):
+        """问题持续变化时只重试三次，最后一版原文和诊断仍可手动继续。"""
+        failures = ["只有开头", MARKDOWN + "\n# 多余甲", MARKDOWN + "\n# 多余乙", MARKDOWN + "\n# 多余丙"]
+        self.editor.stream.side_effect = [chunk(text) for text in [*failures, MARKDOWN]]
+        with bind_retry_guidance(RetryGuidance("requirements", "只修标题")), self.assertRaisesRegex(ValueError, "多余丙"):
+            generate_document(self.state)
+        self.assertEqual(self.editor.stream.call_count, 4)
+        for call, failed in zip(self.editor.stream.call_args_list[1:], failures[:3], strict=True):
+            self.assertIn(failed, call.args[0])
+            self.assertEqual(call.args[0].count("只修标题"), 1)
+        self.assertEqual((self.root / "drafts" / REJECTED_PRD).read_bytes(), failures[-1].encode())
+        self.assertFalse((self.root / "drafts" / PRD).exists())
+        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.assertIn(failures[-1], self.editor.stream.call_args.args[0])
+        self.assertNotIn("只修标题", self.editor.stream.call_args.args[0])
+        self.assertFalse(self.record.exists())
+
+    def test_repeated_segment_failure_never_promotes_truncated_evidence(self):
+        """分段连续失败后重新生成整稿，不能直接采用看似完整的截断原文。"""
+        final = MARKDOWN.replace("按月查看。", "只查看当月。")
+        self.editor.stream.side_effect = [chunk(MARKDOWN, "length"), chunk(final)]
+        self.model.stream.return_value = chunk("缺少目录")
+        self.assertFalse(generate_document(self.state)["requirements_confirmed"])
+        self.assertEqual(self.model.stream.call_count, 2)
+        self.assertEqual(read_prd(self.root / "drafts").text, final)
 
     def test_normalizes_runiu_action_without_changing_page_binding(self):
         """首稿修复保留页面、操作标识和联动意图，规范松散标题与标记位置。"""
@@ -222,12 +286,12 @@ class PrdRetryStrategyTest(TestCase):
         """前两段已完成时重启，重新校验目录但只向模型请求剩余两段。"""
         parts = segments()
         self.editor.stream.return_value = chunk("半篇", "length")
-        self.model.stream.side_effect = [*parts[:2], chunk("坏章节"), *parts[2:]]
-        with self.assertRaisesRegex(ValueError, "从第 3 段"):
+        self.model.stream.side_effect = [*parts[:2], chunk("坏章节"), RuntimeError("中断"), *parts[2:]]
+        with self.assertRaisesRegex(RuntimeError, "中断"):
             generate_document(self.state)
         _failed.pop((self.root, "test", "first"))
         self.assertFalse(self.retry()["requirements_confirmed"])
-        self.assertEqual(self.model.stream.call_count, 5)
+        self.assertEqual(self.model.stream.call_count, 6)
         self.assertNotIn("功能目录", read_prd(self.root / "drafts").text)
 
     def test_section_replace_accepts_anthropic_content_block_list(self):

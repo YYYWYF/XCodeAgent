@@ -56,10 +56,10 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.repair.return_value = FIX
 
     async def test_automatic_repair_reaches_native_review_in_same_run(self):
-        """同一次 AG-UI 运行完成局部修复并进入审阅，进度不夹带片段。"""
+        """同一次 AG-UI 运行完成自动重试和局部修复，进入审阅，进度不夹带片段。"""
         self.addAsyncCleanup(close_workflow_checkpointer_for_workspace, workspace=self.state["workspace"])
         graph = build_application_planning_graph(checkpointer=InMemorySaver())
-        self.stream.return_value = [AIMessageChunk(content=BROKEN)]
+        self.stream.side_effect = [[AIMessageChunk(content="只有开头")], [AIMessageChunk(content=BROKEN)]]
         payload = {"threadId": "prd-repair", "runId": "prd-repair-run", "message": "记账需求",
                    "forwardedProps": {"workspaceRoot": self.state["workspace"], "workflowScope": "application_planning"}}
         frames = [frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)]
@@ -71,7 +71,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.rejected.exists())
         self.assertEqual(read_prd(self.draft).text, MARKDOWN)
         self.assertEqual(snapshot.values["requirement_spec"]["sourceSha256"], sha256(MARKDOWN.encode()).hexdigest())
-        self.stream.assert_called_once()
+        self.assertEqual(self.stream.call_count, 2)
         self.repair.assert_called_once()
         prompt = self.repair.call_args.args[0][1].content
         self.assertIn("open_form", prompt)
@@ -79,8 +79,9 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("记账需求", prompt)
         self.assertIn("# 产品概述", prompt)
         self.assertIn("金额必须", prompt)
-        progress = [row for row in _decode_agent_process_frames(frames) if "自动修复" in row["detail"]]
-        self.assertEqual([row["nodeName"] for row in progress], ["requirements"])
+        progress = [row for row in _decode_agent_process_frames(frames)
+                    if "自动修复" in row["detail"] or "自动重试" in row["detail"]]
+        self.assertEqual([row["nodeName"] for row in progress], ["requirements", "requirements"])
         self.assertNotIn("open_form", progress[0]["detail"])
 
     async def test_continue_repairs_only_remaining_error(self):
@@ -90,10 +91,12 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         graph = build_application_planning_graph(checkpointer=await workflow_checkpointer(workspace=workspace))
         text = BROKEN.replace(JUMP, BROKEN_JUMP)
         self.stream.return_value = [AIMessageChunk(content=text)]
-        self.repair.side_effect = [revision_message((BROKEN_JUMP, JUMP)), *([revision_message()] * 5), FIX]
+        self.repair.side_effect = [revision_message((BROKEN_JUMP, JUMP)), *([revision_message()] * 5),
+                                   RuntimeError("自动续修时传输中断"), FIX]
         payload = {"threadId": "prd-continue", "runId": "prd-first", "message": "记账需求",
                    "forwardedProps": {"workspaceRoot": workspace, "workflowScope": "application_planning"}}
         frames = [frame async for frame in build_workflow_ag_ui_stream(graph=graph, payload=payload)]
+        self.assertTrue(any("自动重试（1/3）" in row["detail"] for row in _decode_agent_process_frames(frames)))
         self.assertTrue(any('"RUN_ERROR"' in frame for frame in frames))
         self.assertEqual(self.rejected.read_bytes(), text.encode())
         self.assertFalse((self.draft / PRD).exists())
@@ -102,7 +105,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         frames = [frame async for frame in build_application_page_planning_ag_ui_stream(graph=graph, payload=retry)]
         self.assertFalse([frame for frame in frames if '"RUN_ERROR"' in frame or "llm.token" in frame])
         self.stream.assert_called_once()
-        self.assertEqual(self.repair.call_count, 7)
+        self.assertEqual(self.repair.call_count, 8)
         current = self.repair.call_args.args[0][1].content
         self.assertIn(JUMP, current)
         self.assertNotIn(BROKEN_JUMP, current)
@@ -159,7 +162,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
     def test_revision_retry_is_scoped_to_the_unchanged_draft(self):
         """失败修订的内存稿不跨会话复用，也不能覆盖用户之后的手动修改。"""
         pending = persist_prd(self.root, prepare_prd(self.root, MARKDOWN))
-        self.editor.side_effect = [revision_message((CRITERION, BROKEN_CRITERION)), *([revision_message()] * 5)]
+        self.editor.side_effect = [revision_message((CRITERION, BROKEN_CRITERION)), *([revision_message()] * 5)] * 2
         with self.assertRaisesRegex(ValueError, "自动修复"):
             generate_document({**self.state, **pending, "active_thread_id": "edit", "active_run_id": "first",
                                "application_planning_interaction": {"action": "revise"}})
@@ -169,9 +172,27 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(prepare_repair_retry(self.root, "another", "first", None, baseline))
         with self.assertRaisesRegex(ValueError, "需求文档已更新"):
             prepare_repair_retry(self.root, "edit", "first", None, baseline)
-        self.assertEqual(self.editor.call_count, 6)
+        self.assertEqual(self.editor.call_count, 12)
         self.stream.assert_not_called()
         self.assertEqual(read_prd(self.draft).text, changed)
+
+    def test_automatic_revision_retry_stops_if_user_edited(self):
+        """第一次修改失败期间用户已保存新稿，不能再请求模型覆盖该稿。"""
+        changed = MARKDOWN.replace("按月查看。", "只看本月。")
+        self.editor.return_value = revision_message()
+
+        def revise(*args, **kwargs):
+            """模拟模型返回损坏稿前用户已修改原文。"""
+            persist_prd(self.root, prepare_prd(self.root, changed))
+            return BROKEN, {}
+
+        for formal in (False, True):
+            initial = persist_prd(self.root, prepare_prd(self.root, MARKDOWN, confirmed=formal), promote=formal)
+            with self.subTest(formal=formal), patch("app.graph.nodes.merged_prd.generate_prd", side_effect=revise) as generate:
+                with self.assertRaisesRegex(ValueError, "草稿已更新|已变化"):
+                    generate_document({**self.state, **initial, "application_planning_interaction": {"action": "revise"}})
+                generate.assert_called_once()
+                self.assertEqual(read_prd(self.draft).text, changed)
 
     def test_revision_rechecks_after_each_edit_preserving_crlf(self):
         """修订中依次修复验收标识与缺失的跳转箭头，旧稿仅在全部通过后替换。"""
@@ -262,10 +283,10 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         original = (self.draft / PRODUCT).read_bytes()
         text = BROKEN
         bad = revision_message((BROKEN_CRITERION, CRITERION.replace("金额", "数量")))
-        self.editor.side_effect = [revision_message((CRITERION, BROKEN_CRITERION)), *([bad] * 5)]
+        self.editor.side_effect = [revision_message((CRITERION, BROKEN_CRITERION)), *([bad] * 5)] * 2
         with self.assertRaisesRegex(ValueError, "自动修复.*业务内容"):
             generate_document({**self.state, **pending, "application_planning_interaction": {"action": "revise"}})
-        self.assertEqual(self.repair.call_count, 6)
+        self.assertEqual(self.repair.call_count, 12)
         self.assertEqual(self.rejected.read_bytes(), text.encode())
         self.assertEqual((self.draft / PRODUCT).read_bytes(), original)
         self.assertEqual(read_prd(self.draft).text, MARKDOWN)
@@ -298,7 +319,7 @@ class PrdRepairTest(unittest.IsolatedAsyncioTestCase):
         self.repair.return_value = revision_message((BROKEN_CRITERION, CRITERION.replace("大于 0", "大于 100")))
         with self.assertRaisesRegex(ValueError, "自动修复.*业务内容"):
             generate_document(self.state)
-        self.assertEqual(self.repair.call_count, 5)
+        self.assertEqual(self.repair.call_count, 10)
         self.assertEqual(self.rejected.read_bytes(), text.encode())
         self.assertFalse((self.draft / PRD).exists())
 

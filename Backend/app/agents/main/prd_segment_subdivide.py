@@ -6,19 +6,31 @@ from collections.abc import Callable
 
 from app.agents.main import prd_prompts
 from app.services.markdown_fence import unwrap_markdown
+from app.services.prd_format import heading_view, plain_id
+from app.services.prd_inline import CODE, identified_text
 from app.services.prd_progress import progress
 
 _H1_RE = re.compile(r"(?m)^# +([^\r\n]+?)\s*$")
-_MODULE_RE = re.compile(r"^## +模块 +`?([a-z0-9_]+)`?(?:\s+.*)?$")
-_FEATURE_RE = re.compile(r"^### +功能 +`?([a-z0-9_]+)`?(?:\s+.*)?$")
-_PAGE_RE = re.compile(r"^## +页面 +`?([a-z0-9_]+)`?(?:\s+.*)?$")
-_BACKTICK_ID_RE = re.compile(r"`([a-z0-9_]+)`")
-_CATALOG_ID_RE = re.compile(r"(?m)^###? +(?:模块|功能) +`?([a-z0-9_]+)")
-_PAGE_ID_RE = re.compile(r"(?m)^## +页面 +`?([a-z0-9_]+)")
-_FEATURE_ID_RE = re.compile(r"(?m)^### +功能 +`?([a-z0-9_]+)")
+_HEADING = re.compile(r"^(##|###)\s+(模块|功能|页面)(?=\s|`|$)")
 
 # 第 3 段按页面目录拆批时的单批上限：兼顾上下文收敛与调用次数，若单批仍截断再二分到逐页。
 _MAX_PAGES_PER_BATCH = 2
+
+
+def _catalog_id(row: str, *kinds: str) -> str:
+    """目录与正文按同一边界读 ID，避免将 fill-bill 等损坏引用截成 fill。"""
+    match = _HEADING.match(row)
+    if not match or match[2] not in kinds:
+        return ""
+    ref = identified_text(row[match.end():].strip())
+    if not ref or (match[1] == "###") != (match[2] == "功能"):
+        raise ValueError(f"{match[2]}标题或标识无效")
+    return ref[1]
+
+
+def catalog_ids(text: str, kinds: tuple[str, ...] = ("模块", "功能")) -> list[str]:
+    """整段和拆批按原顺序核对全部模块、功能或页面。"""
+    return [key for row in text.splitlines() if (key := _catalog_id(row.strip(), *kinds))]
 
 
 @dataclass(frozen=True)
@@ -50,6 +62,7 @@ class PageCatalogEntry:
 
 def _strip_single_h1(body: str, expected_title: str) -> str:
     """校验正文严格只含指定一级标题，并剥离该一级标题返回后续内容。"""
+    body = heading_view(body)
     if tuple(_H1_RE.findall(body)) != (expected_title,):
         raise ValueError(f"章节不完整或出现多余章节（期望仅含「{expected_title}」）")
     stripped = _H1_RE.sub("", body, count=1).strip()
@@ -61,19 +74,17 @@ def _strip_single_h1(body: str, expected_title: str) -> str:
 def parse_feature_catalog(catalog: str) -> list[ModuleEntry]:
     """将第 1 段产出的 `# 功能目录` 解析为有序模块与功能结构。"""
     modules: list[tuple[str, str, list[FeatureEntry]]] = []
-    for raw_line in re.split(r"\r?\n", catalog):
+    for raw_line in heading_view(catalog).splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        mod = _MODULE_RE.match(line)
-        if mod:
-            modules.append((mod.group(1), line, []))
+        if mod := _catalog_id(line, "模块"):
+            modules.append((mod, line, []))
             continue
-        feat = _FEATURE_RE.match(line)
-        if feat:
+        if feat := _catalog_id(line, "功能"):
             if not modules:
                 raise ValueError("功能目录中出现未归属模块的功能")
-            modules[-1][2].append(FeatureEntry(feat.group(1), line))
+            modules[-1][2].append(FeatureEntry(feat, line))
     result = [
         ModuleEntry(module_id, heading, tuple(features))
         for module_id, heading, features in modules
@@ -136,7 +147,7 @@ def _merge_feature_chunks(
     if left_modules and right_modules and left_modules[-1].module_id == right_modules[0].module_id:
         lines = re.split(r"\r?\n", right_body)
         first_feature = next(
-            (idx for idx, line in enumerate(lines) if _FEATURE_RE.match(line.strip())),
+            (idx for idx, line in enumerate(lines) if _catalog_id(line.strip(), "功能")),
             0,
         )
         right_body = "\n".join(lines[first_feature:]).strip()
@@ -183,7 +194,7 @@ def subdivide_features(
 
         body, _ = unwrap_markdown(raw)
         inner = _strip_single_h1(body, "功能需求")
-        actual = _CATALOG_ID_RE.findall(inner)
+        actual = catalog_ids(inner)
         if actual != expected:
             raise ValueError("细分生成的模块或功能与指定目录子集不一致")
         return inner
@@ -193,7 +204,7 @@ def subdivide_features(
     right_body = generate_subset(right_init, "后半部分")
     merged_inner = _merge_feature_chunks(left_init, left_body, right_init, right_body)
     assembled = f"# 功能需求\n{merged_inner}"
-    if _CATALOG_ID_RE.findall(assembled) != _CATALOG_ID_RE.findall(catalog):
+    if catalog_ids(assembled) != catalog_ids(heading_view(catalog)):
         raise ValueError("细分合并后的模块或功能与功能目录不一致")
     return assembled
 
@@ -221,16 +232,15 @@ def _extract_features_for_ids(features_body: str, target_ids: set[str]) -> str:
 
     for raw_line in re.split(r"\r?\n", features_body):
         stripped = raw_line.strip()
-        if _MODULE_RE.match(stripped):
+        if _catalog_id(stripped, "模块"):
             flush_feature()
             current_module_heading = stripped
             current_module_emitted = False
             collecting = False
             continue
-        feat = _FEATURE_RE.match(stripped)
-        if feat:
+        if feat := _catalog_id(stripped, "功能"):
             flush_feature()
-            collecting = feat.group(1) in target_ids
+            collecting = feat in target_ids
             if collecting:
                 buffer.append(raw_line)
             continue
@@ -249,22 +259,20 @@ def parse_page_catalog(raw: str, defined_feature_ids: set[str]) -> list[PageCata
         stripped = raw_line.strip()
         if not stripped:
             continue
-        page_match = _PAGE_RE.match(stripped)
-        if page_match:
-            pages.append((page_match.group(1), stripped, [], []))
+        if page_id := _catalog_id(stripped, "页面"):
+            pages.append((page_id, stripped, [], []))
             continue
         if not pages:
             continue
-        feat_heading = _FEATURE_RE.match(stripped)
-        if feat_heading:
-            pages[-1][3].append(feat_heading.group(1))
+        if feature_id := _catalog_id(stripped, "功能"):
+            pages[-1][3].append(feature_id)
             continue
-        if stripped.startswith(("-", "*", "+")):
-            ids = _BACKTICK_ID_RE.findall(stripped)
-            if not ids:
-                tail = re.sub(r"^[-*+]\s*(?:承接功能|功能)\s*[：:]?\s*", "", stripped)
-                ids = re.findall(r"\b[a-z][a-z0-9_]*\b", tail)
-            pages[-1][3].extend(ids)
+        if item := re.match(r"^(?:[-*+]|\d+[.)])\s+(?:(?:承接功能|功能)\s*[：:]?\s*)?(.+)$", stripped):
+            # 每项单独识别，不能因出现了反引号就漏掉同一行的裸 ID 或未知引用。
+            ids = [plain_id(part) for part in re.split(r"\s*[,，、;；]\s*|\s+", item[1].rstrip("。."))]
+            if not all(re.fullmatch(CODE, key) for key in ids):
+                raise ValueError("页面目录的承接功能须逐项填写完整功能 ID")
+            pages[-1][3].extend(key.strip("`") for key in ids)
             continue
         pages[-1][2].append(stripped)
 
@@ -322,7 +330,7 @@ def subdivide_pages(
     truncated_exc: type[ValueError],
 ) -> str:
     """第 3 段整段截断后，先生成轻量页面目录确认全局页面与功能承接，再按页分批展开并支持二分。"""
-    defined_features = set(_FEATURE_ID_RE.findall(features_body))
+    defined_features = set(catalog_ids(features_body, ("功能",)))
     if not defined_features:
         raise ValueError("功能需求缺少功能 ID，无法拆分页面规划")
 
@@ -363,10 +371,10 @@ def subdivide_pages(
 
         body, _ = unwrap_markdown(raw)
         inner = _strip_single_h1(body, "页面规划")
-        actual_pages = _PAGE_ID_RE.findall(inner)
+        actual_pages = catalog_ids(inner, ("页面",))
         if actual_pages != expected_pages:
             raise ValueError(f"细分生成的页面清单不一致（期望 {expected_pages}，实际 {actual_pages}）")
-        actual_features = set(_FEATURE_ID_RE.findall(inner))
+        actual_features = set(catalog_ids(inner, ("功能",)))
         missing = sorted(batch_features - actual_features)
         if missing:
             raise ValueError(f"细分页面规划遗漏承接功能：{missing}")
@@ -402,7 +410,7 @@ def subdivide_finish(
             f"\n本次仅输出一级章节「{title}」。不要提问或重抄前文，按要求静默核对后输出。\n{rule}"
         )
         raw = invoke(request)
-        body, _ = unwrap_markdown(raw)
+        body = heading_view(unwrap_markdown(raw)[0])
         if tuple(_H1_RE.findall(body)) != (title,):
             raise ValueError(f"收尾章节不完整或出现多余章节（期望仅含「{title}」）")
         completed_sections.append(body.strip())

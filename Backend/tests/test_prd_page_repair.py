@@ -158,8 +158,8 @@ class PrdPageRepairTest(TestCase):
         self.assertEqual((self.draft / PRD).read_bytes(), expected.encode())
         self.model.invoke.assert_called_once()
 
-    def test_section_cannot_change_business_or_restart_editor(self):
-        """重建后仍有错误或语义漂移时保留原稿，禁止同轮重新进入局部修复。"""
+    def test_section_cannot_change_business_on_retry(self):
+        """两次生成均出现相同问题时提前停止，不能接受篡改业务的重建结果。"""
         for text in (FIXED.replace("保存，失败保留输入", "删除，失败保留输入"), MISSING,
                      FIXED.replace("列表底部展示逾期账单和异常金额\n", "新增银行卡号\n")):
             with self.subTest(text=text[-180:]):
@@ -168,8 +168,9 @@ class PrdPageRepairTest(TestCase):
                 self.model.invoke.return_value = page_section(text)
                 with self.assertRaisesRegex(ValueError, "重试将重新生成需求文档.*未承接功能"):
                     generate_document(self.state)
-                self.assertEqual(self.editor.invoke.call_count, 5)
-                self.model.invoke.assert_called_once()
+                self.assertEqual(self.editor.stream.call_count, 2)
+                self.assertEqual(self.editor.invoke.call_count, 10)
+                self.assertEqual(self.model.invoke.call_count, 2)
                 self.assertEqual((self.draft / REJECTED_PRD).read_bytes(), MISSING.encode())
                 self.assertFalse((self.draft / PRD).exists())
                 self.model.reset_mock()

@@ -8,6 +8,8 @@ from uuid import NAMESPACE_URL, uuid5
 from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
 
+from app.services.prd_action_results import check_confirmation, check_confirmation_scope
+from app.services.prd_format import CHAPTERS, chapter_label, grant_cell, permission_header
 from app.services.prd_inline import ARROW, CODE, empty_marker, identified_text, implicit_acceptance, marker_label, navigation
 from app.services.prd_repair import PrdFormatError
 
@@ -36,11 +38,11 @@ def prose(nodes, lines, line):
     return "\n".join(lines[nodes[0].map[0]:nodes[-1].map[1]]).strip()
 
 
-def empty_section(nodes):
+def empty_section(nodes, *, cross=False):
     """无明确限制或跨页场景时只接受显式的无，避免把截断当作空清单。"""
-    if len(nodes) == 1 and nodes[0].type == "bullet_list" and len(nodes[0].children) == 1:
+    if len(nodes) == 1 and nodes[0].type in {"bullet_list", "ordered_list"} and len(nodes[0].children) == 1:
         nodes = nodes[0].children[0].children
-    return len(nodes) == 1 and nodes[0].type == "paragraph" and empty_marker(inline(nodes[0]))
+    return len(nodes) == 1 and nodes[0].type == "paragraph" and empty_marker(inline(nodes[0]), cross=cross)
 
 
 def check(condition, line, message, *, format_hint=""):
@@ -109,7 +111,10 @@ def entries(nodes, line, *, multiline=True):
 def action(item, labels, page_names, step=False, prior_confirmation=False):
     """只从显式组合操作的有序子列表生成 steps，不根据动词猜顺序。"""
     text, line = inline(item.children[0]), item.map[0] + 1
-    fields = identified_text(text, tuple(KINDS))
+    # 只认同一顶层业务操作段落的单条确认续行，不吞并其他操作或真正的子步骤。
+    head, _, tail = text.partition("\n")
+    note = re.fullmatch(r"需确认[：:][ \t]*(\S[^\n]*)", tail) if not step else None
+    fields = identified_text(head, ("业务操作",)) if note else identified_text(text, tuple(KINDS))
     check(fields, line, "操作格式无效", format_hint="保留列表前缀，类型后写 `原有标识` 和说明。"
           "页面跳转的目标写成 → `页面标识`。")
     kind, key, description = fields
@@ -130,7 +135,8 @@ def action(item, labels, page_names, step=False, prior_confirmation=False):
         steps = []
         for child, body in zip(nested[0].children, labels["steps"], strict=True):
             # 后续步骤可描述上一步确认后的结果，不为同一操作重复创建确认要求。
-            confirmed = bool(steps and steps[-1].get("requiresConfirmation"))
+            confirmed = bool((steps and steps[-1].get("requiresConfirmation")) or
+                             (not steps and description.startswith("需确认 ")))
             steps.append(action(child, body, page_names, True, confirmed))
         check(len({s["stepId"] for s in steps}) == len(steps) >= 2, line, "步骤不足或重复")
         result["steps"] = steps
@@ -143,8 +149,14 @@ def action(item, labels, page_names, step=False, prior_confirmation=False):
     if confirmation:
         result["requiresConfirmation"] = True
         description = description[confirmation.end():].strip()
-    elif re.search(r"需确认|二次确认|确认覆盖", description) or ("确认后" in description and not prior_confirmation):
-        check(False, line, "需二次确认时请在 ID 后单独标明“需确认”")
+    if note:
+        check(not confirmation, line + 1, "重复的确认声明")
+        # 明确写出“何时需确认”的完整规则随操作保留，不能只留下确认标记。
+        if not re.fullmatch(r".+时(?:需要?|须)(?:二次)?确认(?:[，,；;。].*)?", note[1]):
+            check_confirmation_scope(note[1], line + 1)
+        result["requiresConfirmation"] = True
+        description += "；" + note[1]
+    check_confirmation(description, line, explicit=bool(confirmation or note), prior=prior_confirmation)
     check(kind == "组合操作" or description, line, "操作说明不能为空")
     labels["text"] = description
     return result
@@ -210,7 +222,7 @@ def permissions(nodes, roles, features, pages, rule_lines, lines):
     for n in range(*table.map):
         cells = lines[n].strip().removeprefix("|").removesuffix("|").split("|")
         check(len(cells) == 3 and all(cell.strip() for cell in cells), n + 1, "权限表应有三个非空列")
-    headers = ["".join(marker_label(inline(c)).split()) for c in table.children[0].children[0].children]
+    headers = [permission_header(inline(c)) for c in table.children[0].children[0].children]
     columns = ("受控类型", "功能或页面ID", "默认授权角色ID")
     check(set(headers) == set(columns) and len(headers) == len(columns), table.map[0] + 1, "权限表列不匹配")
     check(len(table.children) == 2, table.map[0] + 1, "权限表没有规则")
@@ -222,6 +234,7 @@ def permissions(nodes, roles, features, pages, rule_lines, lines):
 
 def permission_grants(role_cell, roles, line):
     """授权角色只依赖已声明的参与者，可在页面结构损坏时单独核对。"""
+    role_cell = grant_cell(role_cell)
     allowed = [item.strip("`") for item in re.findall(CODE, role_cell)]
     if not re.fullmatch(CODE + r"(?:\s*[,，、]\s*" + CODE + r")*", role_cell):
         check(False, line, "授权列只能填写获授权的角色 ID")
@@ -288,14 +301,14 @@ def feature_body(heading, nodes, lines):
 def parse_prd(text: str) -> ParsedPrd:
     """从一级章节、二级模块或页面、三级功能提取正文及原始行号。"""
     lines = text.splitlines()
-    tree = SyntaxTreeNode(MarkdownIt().enable("table").parse(text))
+    tree = SyntaxTreeNode(MarkdownIt().enable("table").parse(text.removeprefix("\ufeff")))
     nodes = tree.children
     doc = ParsedPrd()
     check(nodes and nodes[0].tag == "h1", 1, "需求正文应以一级标题“# 产品概述”开头")
     groups = {}
-    expected = {"产品概述", "业务参与者", "功能需求", "页面规划", "权限要求", "业务流程", "跨页验收"}
+    expected = CHAPTERS
     for heading, body in sections(nodes, "h1"):
-        title = marker_label(inline(heading))
+        title = chapter_label(inline(heading))
         check(title in expected, heading.map[0] + 1, f"需求文档包含未约定的一级标题“{title}”")
         check(title not in groups, heading.map[0] + 1, f"一级标题“{title}”重复")
         if title in {"功能需求", "页面规划"}:
@@ -362,6 +375,6 @@ def parse_prd(text: str) -> ParsedPrd:
     for field_name in ("pageRules", "operationRules"):
         targets.setdefault(field_name, [])
     plan = {"pages": list(pages.values()), "authorizationTargets": targets,
-            "productAcceptance": [] if empty_section(groups["跨页验收"]) else entries(groups["跨页验收"], len(lines))}
+            "productAcceptance": [] if empty_section(groups["跨页验收"], cross=True) else entries(groups["跨页验收"], len(lines))}
     doc.requirements, doc.product = req, plan
     return doc

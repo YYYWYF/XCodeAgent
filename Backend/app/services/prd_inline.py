@@ -17,9 +17,10 @@ def marker_label(text: str) -> str:
     return value
 
 
-def empty_marker(text: str) -> bool:
-    """空清单和权限表外的冲突检查使用同一套“无”标记。"""
-    return bool(re.fullmatch(r"(?:无|\*\*无\*\*)\s*[。.]?", text.strip()))
+def empty_marker(text: str, *, cross: bool = False) -> bool:
+    """只认整项空声明，跨页验收的专用空表达不能被用来清空权限。"""
+    name = r"无(?:跨页(?:场景|验收项?))?" if cross else "无"
+    return bool(re.fullmatch(rf"(?:(?:{name}|\*\*{name}\*\*)\s*[。.]?|\*\*{name}[。.]\*\*)", text.strip()))
 
 
 def identified_text(text: str, kinds: tuple[str, ...] = (), *, multiline=False) -> tuple[str, str, str] | None:

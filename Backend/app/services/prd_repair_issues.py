@@ -4,7 +4,8 @@ import re
 
 from app.services.prd_action_draft import binding_choices
 from app.services.prd_diagnostics import can_edit, clarification_reason, issue_counts
-from app.services.prd_inline import identified_text, marker_label
+from app.services.prd_format import chapter_label
+from app.services.prd_inline import identified_text
 from app.services.prd_page_repair import missing_features, reference_fixes
 
 
@@ -40,7 +41,7 @@ def diagnose(text: str, errors: list[str], *, first: bool) -> list[Issue]:
                          if row.startswith((f"## 页面 \x60{info[1]}\x60", f"## 页面 {info[1]} "))), 0)
         for row in rows[:line]:
             if row.startswith("# "):
-                section, page, feature, action = marker_label(row[2:]), "", "", ""
+                section, page, feature, action = chapter_label(row[2:]), "", "", ""
             elif row.startswith("## "):
                 value = identified_text(row[3:], ("页面",))
                 page, feature, action = value[1] if value else "", "", ""

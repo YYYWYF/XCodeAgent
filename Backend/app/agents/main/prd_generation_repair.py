@@ -15,6 +15,7 @@ from app.config import Settings
 from app.services.application_config import read_application_config
 from app.services.model_transport_retry import run_with_transport_retry
 from app.services.prd_action_draft import binding_choices, duplicate_proposal
+from app.services.prd_action_results import ConfirmationIssue
 from app.services.prd_diagnostics import clarification_reason, collect_issues, issue_counts
 from app.services.prd_draft import assemble_prd, fix_known_format
 from app.services.prd_grants import GrantIssue
@@ -49,7 +50,7 @@ def inspect_candidate(root: Path, draft: RepairDraft) -> tuple[PrdBundle | None,
         generic = (config.get("authorization") or {}).get("enabled") is False
     try:
         text = assemble_prd(draft.candidate, first=not draft.baseline, generic=generic)
-    except GrantIssue as exc:
+    except (GrantIssue, ConfirmationIssue) as exc:
         return None, [str(exc)]
     draft.candidate = text
     # 每次仅修解析器给出的当前一处，限制损坏稿触发的整篇复验次数。

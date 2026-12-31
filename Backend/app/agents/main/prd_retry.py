@@ -1,5 +1,6 @@
-"""需求首稿的自动章节重建与显式重试。"""
+"""需求文档的自动章节重建和重试。"""
 from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 import re
@@ -14,6 +15,9 @@ from app.services.markdown_fence import unwrap_markdown
 from app.services.model_transport_retry import run_with_transport_retry
 from app.services.planning_retry_strategy import next_retry
 from app.services.prd_action_draft import binding_choices
+from app.services.prd_diagnostics import clarification_reason, issue_counts
+from app.services.prd_format import CHAPTERS, chapter_label
+from app.services.prd_inline import ARROW
 from app.services.prd_page_repair import reference_fixes
 from app.services.prd_progress import progress
 from app.services.prd_repair import protect_changes
@@ -21,6 +25,36 @@ from app.services.prd_repair_draft import REJECTED_MESSAGE, RepairDraft, remembe
 from app.services.prd_repair_issues import diagnose
 from app.services.run_workers import is_run_cancelled_error, run_worker
 from app.workspace.prd_documents import PrdBundle, prepare_prd, retain_rejected_prd
+
+
+MAX_AUTO_RETRIES = 3
+
+
+class DraftRejected(ValueError):
+    """仅传递可按原策略再试的文档错误，避免把取消、传输及写盘失败当成生成失败。"""
+
+    def __init__(self, draft: RepairDraft, detail: str):
+        """保留当前工作副本及下一次手动重试的提示。"""
+        super().__init__(REJECTED_MESSAGE + detail)
+        self.draft = draft
+
+
+def retry_document(root: Path, state: dict, attempt: Callable[[dict, RepairDraft | None], dict]) -> dict:
+    """在当前运行内复用手动重试入口，只有最终失败才保存供下次点击恢复的记录。"""
+    draft = last = None
+    for count in range(MAX_AUTO_RETRIES + 1):
+        try:
+            with run_worker():
+                return attempt(state, draft)
+        except DraftRejected as exc:
+            draft = exc.draft
+            # 策略改变或分段推进时仍有新的修复机会，行号变化不算进展。
+            current = (draft.strategy, draft.section, len(draft.parts), issue_counts(draft.issues or [draft.feedback]))
+            if count == MAX_AUTO_RETRIES or current == last or clarification_reason(draft.issues):
+                retain(root, state, draft)
+                raise ValueError(str(exc)) from exc
+            last = current
+            progress(f"需求文档校验未通过，正在自动重试（{count + 1}/{MAX_AUTO_RETRIES}）")
 
 
 def retain(root: Path, state: dict, draft: RepairDraft) -> None:
@@ -31,11 +65,11 @@ def retain(root: Path, state: dict, draft: RepairDraft) -> None:
 
 def section_range(text: str, section: str) -> tuple[int, int] | None:
     """仅定位唯一完整的可替换章节，其余范围由平台冻结。"""
-    headers = list(re.finditer(r"(?m)^# ([^\r\n]+)[ \t]*\r?$", text))
-    matches = [i for i, h in enumerate(headers) if h[1].strip() == section]
-    if len(matches) != 1 or len(headers) != 7:
+    headers = list(re.finditer(r"(?m)^\ufeff?#(?:[ \t]+)([^\r\n]+)\r?$", text))
+    titles = [chapter_label(h[1]) for h in headers]
+    if section not in titles or len(titles) != len(CHAPTERS) or set(titles) != CHAPTERS:
         return None
-    i = matches[0]
+    i = titles.index(section)
     return headers[i].start(), headers[i+1].start() if i+1 < len(headers) else len(text)
 
 
@@ -104,8 +138,11 @@ def _replace_section(draft: RepairDraft, context: str) -> str:
     if not content.strip() or reply.tool_calls or reply.invalid_tool_calls:
         raise ValueError("未返回可用的章节正文")
     body = unwrap_markdown(content)[0].strip().replace("\r\n", "\n")
-    if re.findall(r"(?m)^# .+$", body) != [label] or not body.startswith(label+"\n"):
+    title, _, content = body.partition("\n")
+    if not title.startswith("# ") or chapter_label(title[2:]) != draft.section or re.search(r"(?m)^#\s", content):
         raise ValueError("章节范围不匹配")
+    # 同一标题只保留原稿的排版；其余行继续按原有范围、身份和文字逐一保护。
+    body = old.splitlines()[0] + "\n" + content
     # 唯一可纠正的错误目标先按原行证据对齐，再核对已有动作和跳转。
     fixes = reference_fixes(draft.candidate, draft.issues)
     if fixes:
@@ -126,7 +163,7 @@ def _replace_section(draft: RepairDraft, context: str) -> str:
                               r"\x60[a-z0-9_]+\x60(?: 需确认)?", normalized)
         if anchors(old) != anchors(compared):
             raise ValueError("不能改变原有页面和操作的对应关系")
-        jumps = r"(?m)^(?:- | +\d+\. )(?:页面跳转|跳转) (\x60[a-z0-9_]+\x60).*?→ *(\x60[a-z0-9_]+\x60)"
+        jumps = rf"(?m)^(?:- | +\d+\. )(?:页面跳转|跳转) (\x60[a-z0-9_]+\x60).*?{ARROW} *(\x60[a-z0-9_]+\x60)"
         if not Counter(re.findall(jumps, old)) <= Counter(re.findall(jumps, compared)):
             raise ValueError("不能改变已有跳转目标")
         steps = r"(?m)^ +\d+\. (?:页面跳转|业务操作) \x60[a-z0-9_]+\x60(?: 需确认)?"
@@ -174,9 +211,10 @@ def repair_generated(root: Path, draft: RepairDraft, context: str, *,
     return _rebuild(root, draft, context), {}
 
 
-def resume(root: Path, state: dict, draft: RepairDraft, context: str) -> str | None:
-    """先复验原文，失败时只执行本次已选的重试策略，拒绝同次自动重生成。"""
-    if not draft.baseline and draft.strategy in {"regenerate", "section"} and draft.candidate.strip():
+def resume(root: Path, state: dict, draft: RepairDraft, context: str, *, guided: bool = False) -> str | PrdBundle | None:
+    """复验原文后执行已选策略，自动和手动重试使用相同的工作副本。"""
+    probe_first = not draft.baseline and draft.strategy in {"regenerate", "section"}
+    if (probe_first or (guided and draft.strategy == "repair")) and draft.candidate.strip():
         probe = deepcopy(draft)
         try:
             bundle, errors = inspect_candidate(root, probe)
@@ -186,8 +224,8 @@ def resume(root: Path, state: dict, draft: RepairDraft, context: str) -> str | N
             progress("原稿已通过重新组装与完整校验")
             draft.candidate = bundle.text
             draft.strategy = "repair"
-            return draft.candidate
-        if not draft.issues and errors:
+            return bundle if guided else draft.candidate
+        if probe_first and not draft.issues and errors:
             # 恢复的是失败原文时，重新定位能安全隔离的章节。
             draft.candidate = probe.candidate
             draft.issues = errors
@@ -209,7 +247,6 @@ def resume(root: Path, state: dict, draft: RepairDraft, context: str) -> str | N
             raise
         if isinstance(exc, ValueError):
             draft.feedback = str(exc)[:800]
-            retain(root, state, draft)
-            raise ValueError(f"{REJECTED_MESSAGE}重试将重新生成需求文档。{exc}") from exc
+            raise DraftRejected(draft, f"重试将重新生成需求文档。{exc}") from exc
         retain(root, state, draft)
         raise

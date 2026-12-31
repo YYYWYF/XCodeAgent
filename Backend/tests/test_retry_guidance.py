@@ -110,15 +110,23 @@ class RetryGuidanceTests(unittest.TestCase):
             )
 
     def test_requirement_model_input_appends_only_runtime_guidance(self):
-        """需求模型收到原要求与建议，但状态对象没有被写入建议字段。"""
-        from app.graph.nodes.requirements import _request_for_requirement_node
+        """检查真正的模型参数，澄清时保存的业务请求不能夹带一次性建议。"""
+        from tempfile import TemporaryDirectory
+        from app.graph.nodes.merged_prd import generate_document
+        from tests.test_merged_prd import setup_workspace
 
-        state = {"workflow_scope": "application_planning", "request": "原始需求"}
+        home = self.enterContext(TemporaryDirectory())
+        setup_workspace(home)
+        state = {"workspace": home, "workflow_scope": "application_planning", "request": "原始需求"}
         guidance = RetryGuidance("requirements", "先核对页面边界", "上次输出格式错误")
-        with bind_retry_guidance(guidance):
-            result = _request_for_requirement_node(state, {})
-        self.assertTrue(result.startswith("原始需求"))
-        self.assertIn("先核对页面边界", result)
+        with bind_retry_guidance(guidance), patch("app.graph.nodes.merged_prd.generate_prd") as generate:
+            generate.return_value = ("", {"status": "requires_user_input", "questions": []})
+            result = generate_document(state)
+        prompt = generate.call_args.args[0]
+        self.assertTrue(prompt.startswith("原始需求"))
+        self.assertIn("先核对页面边界", prompt)
+        self.assertEqual(result["requirement_spec"]["source_request"], "原始需求")
+        self.assertEqual(result["requirement_changeset_context"]["request"], "原始需求")
         self.assertNotIn("retry_guidance", state)
         self.assertNotIn("先核对页面边界", repr(state))
 

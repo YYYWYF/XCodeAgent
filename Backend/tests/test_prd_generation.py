@@ -150,33 +150,27 @@ class PrdGenerationTest(unittest.IsolatedAsyncioTestCase):
         self.stream.return_value = chunk("截断证据", "max_tokens")
         parts = segments()
         self.model.stream.side_effect = [parts[0], chunk("# 功能需求\n## 模块 `other` 其他"), *parts[1:]]
-        with self.assertRaisesRegex(ValueError, "目录不一致"):
-            generate_document(self.state)
-        self.assertEqual((self.draft / "specs/product.rejected.md").read_text(encoding="utf-8"), "截断证据")
-        self.assertFalse((self.draft / PRODUCT).exists())
-        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.assertFalse(generate_document(self.state)["requirements_confirmed"])
+        self.assertIn("目录不一致", self.model.stream.call_args_list[2].args[0])
+        self.assertNotIn("截断证据", read_prd(self.draft).text)
         self.assertEqual(self.model.stream.call_count, 5)
         self.stream.assert_called_once()
 
-    def test_unusable_text_regenerates_only_on_retry(self):
-        """无法寻址时保留原稿，点击重试才重新请求全文。"""
+    def test_unusable_text_regenerates_automatically(self):
+        """无法寻址时在同一次运行携带原文和诊断重新请求全文。"""
         self.stream.side_effect = [chunk("只有开头"), chunk(MARKDOWN)]
-        with self.assertRaisesRegex(ValueError, "重试将重新生成"):
-            generate_document(self.state)
-        self.stream.assert_called_once()
-        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.assertFalse(generate_document(self.state)["requirements_confirmed"])
         self.assertEqual(self.stream.call_count, 2)
+        self.assertIn("只有开头", self.stream.call_args.args[0])
         self.assertIn('上次失败的只读诊断', self.stream.call_args.args[0])
 
     def test_missing_identifier_skips_unproductive_repair(self):
         """缺少参与者 ID 时不凭空制造角色，重试时保留原始需求和首次诊断。"""
         original = MARKDOWN.replace("`member` 成员：管理账单", "无：未指定业务角色")
         self.stream.side_effect = [chunk(original), chunk(MARKDOWN)]
-        with self.assertRaisesRegex(ValueError, "重试将重新生成.*需要明确的 ID"):
-            generate_document(self.state)
+        self.assertFalse(generate_document(self.state)["requirements_confirmed"])
         self.editor.assert_not_called()
-        self.assertFalse((self.draft / PRODUCT).exists())
-        self.assertFalse(self.retry()["requirements_confirmed"])
+        self.assertFalse((self.root / PRODUCT).exists())
         self.assertIn("需要明确的 ID", self.stream.call_args.args[0])
         self.assertEqual(self.stream.call_count, 2)
 
@@ -223,7 +217,7 @@ class PrdGenerationTest(unittest.IsolatedAsyncioTestCase):
         state = {**self.state, "clarification": {"questions": [{"id": "scope", "question": "查看周期"}]},
                  "requirement_changeset_context": {"request": "家庭记账"},
                  "application_planning_interaction": {"action": "answer", "answers": {"scope": "只看当月"}}}
-        self.stream.side_effect = [chunk("无效正文"), chunk(MARKDOWN)]
+        self.stream.side_effect = [chunk("无效正文"), chunk("无效正文"), chunk(MARKDOWN)]
         with self.assertRaisesRegex(ValueError, "重试将重新生成"):
             generate_document(state)
         self.assertFalse((await self.resume(state))["requirements_confirmed"])
@@ -268,9 +262,10 @@ class PrdGenerationTest(unittest.IsolatedAsyncioTestCase):
         self.stream.return_value = chunk("无效首稿")
         with self.assertRaises(ValueError):
             generate_document(self.state)
+        self.assertEqual(self.stream.call_count, 2)
         with self.assertRaisesRegex(ValueError, "已变化"):
             self.retry(request="另一份需求")
-        self.stream.assert_called_once()
+        self.assertEqual(self.stream.call_count, 2)
 
     def test_page_item_ids_and_confirmation(self):
         """同页重名信息各自保留内容。只有显式确认标记才允许前移。"""

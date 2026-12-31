@@ -7,7 +7,8 @@ from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
 
 from app.services.prd_grants import INTENT
-from app.services.prd_inline import ID, identified_text, marker_label
+from app.services.prd_format import chapter_label, permission_header
+from app.services.prd_inline import ID, identified_text
 from app.services.prd_parser import (
     action, empty_section, entries, feature_body, identity, inline, items, page_content, permission_row,
     permission_grants, permission_table, sections,
@@ -28,8 +29,8 @@ def collect_issues(text: str, failure: ValueError, *, first: bool = False) -> li
             errors.append(str(exc))
             return None
 
-    tree = SyntaxTreeNode(MarkdownIt().enable("table").parse(text))
-    groups = {marker_label(inline(h)): nodes for h, nodes in sections(tree.children, "h1") if nodes}
+    tree = SyntaxTreeNode(MarkdownIt().enable("table").parse(text.removeprefix("\ufeff")))
+    groups = {chapter_label(inline(h)): nodes for h, nodes in sections(tree.children, "h1") if nodes}
     roles = inspect(entries, groups["业务参与者"], 1) if "业务参与者" in groups else None
     features, pages, names = {}, {}, {}
     for module, body in sections(groups.get("功能需求", []), "h2"):
@@ -73,7 +74,7 @@ def collect_issues(text: str, failure: ValueError, *, first: bool = False) -> li
     if permissions and not intents and not empty_section(permissions):
         table = inspect(permission_table, permissions)
         if table and len(table.children) == 2 and roles:
-            headers = ["".join(marker_label(inline(c)).split()) for c in table.children[0].children[0].children]
+            headers = [permission_header(inline(c)) for c in table.children[0].children[0].children]
             if sorted(headers) == sorted(["受控类型", "功能或页面ID", "默认授权角色ID"]):
                 ids = {entry["id"] for entry in roles}
                 seen = {}
@@ -89,7 +90,7 @@ def collect_issues(text: str, failure: ValueError, *, first: bool = False) -> li
                     if len(pages) == len(blocks) and pages:
                         inspect(permission_row, row, headers, ids, features, pages, seen, [], {})
     cross = groups.get("跨页验收")
-    if cross and not empty_section(cross):
+    if cross and not empty_section(cross, cross=True):
         inspect(entries, cross, len(lines))
     return list(dict.fromkeys(errors))
 
@@ -102,6 +103,8 @@ def issue_counts(errors: list[str]) -> Counter:
 def clarification_reason(errors: list[str]) -> str:
     """只有涉及真实业务选择的歧义才向用户询问，禁止补造角色或删除权限。"""
     for error in errors:
+        if "确认条件存在限制或冲突" in error:
+            return "请说明该操作是否需要确认，以及哪些情况下才需要确认。"
         if any(item in error for item in ("授权列只能", "引用未知角色", "权限无法唯一绑定", "权限对象无法定位", "授权范围冲突")):
             return "请说明受限制的页面或操作，以及具体允许哪些业务角色使用。"
         if "页内操作 ID 重复" in error:

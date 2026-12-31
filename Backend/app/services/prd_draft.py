@@ -3,7 +3,10 @@
 import re
 
 from app.services.prd_action_draft import expand_actions
+from app.services.prd_action_results import check_confirmation_scope
 from app.services.prd_catalog import prepare_catalog
+from app.services.prd_draft_lists import normalize_lists
+from app.services.prd_format import grant_cell, heading_view, permission_header
 from app.services.prd_grants import compile_intents
 from app.services.prd_inline import ARROW, CODE, ID, identified_text, marker_label
 from app.services.prd_repair import PrdFormatError
@@ -16,7 +19,7 @@ STRUCTURAL = re.compile(rf"^(\s*(?:#{{2,3}}|[-+*]|\d+[.)])\s+(?:(?:模块|功能
 def _roles(cell: str, known: set[str]) -> str:
     """只展开全部已声明且不重复的 ID 清单，保留否定、中文和附注供澄清。"""
     original = cell.strip()
-    value = re.sub(rf"\*\*({CODE})\*\*", r"\1", original)
+    value = grant_cell(original)
     if re.fullmatch(rf"`{ID}(?:\s*[,，、]\s*{ID})+`", value):
         value = value[1:-1]
     if not re.fullmatch(rf"{CODE}(?:\s*[,，、]\s*{CODE})*", value):
@@ -44,7 +47,7 @@ def _permissions(lines: list[str], roles: set[str]) -> list[str]:
         fields = cells[start:len(cells)-int(not cells[-1].strip())]
         if len(fields) != 3:
             continue
-        labels = ["".join(marker_label(part).split()) for part in fields]
+        labels = [permission_header(part) for part in fields]
         if set(labels) == {"受控类型", "功能或页面ID", "默认授权角色ID"}:
             index = labels.index("默认授权角色ID")
         elif index is not None:
@@ -123,11 +126,12 @@ def _page_items(lines: list[str], start: int, end: int) -> None:
         used.add(key)
 
 
-def _confirm_marker(line: str) -> str:
+def _confirm_marker(line: str, number: int) -> str:
     """只移动独立的正向确认标记，保留确认条件、否定说明和其余原文。"""
     match = re.match(rf"^(\s*(?:[-+*]|\d+\.) (?:组合操作|业务操作|页面跳转) {CODE} )"
-                     r"([^，。；：:]{1,24})[，,；;：:]\s*(?:需确认|需二次确认|须二次确认)(?=[，,；;：:。\s]|$)", line)
+                     r"([^，。；：:]{1,24})[，,；;：:]\s*(?:需要?|须)(?:二次)?确认(?=[，,；;：:。\s]|$)", line)
     if match and not re.search(r"不|无|免|如果|仅|当|无需|已确认|需确认", match[2]):
+        check_confirmation_scope(match[2], number)
         return match[1] + "需确认 " + match[2] + line[match.end():]
     return line
 
@@ -322,11 +326,13 @@ def _normalize_combo_steps(lines: list[str]) -> None:
 
 def assemble_prd(text: str, *, first: bool = True, generic: bool = False) -> str:
     """从同稿唯一功能定义补充页内标题，限于结构位置消除 ID 加粗和有序步骤的排版差异。"""
-    lines = text.splitlines(keepends=True)
+    lines = (heading_view(text) if first else text).splitlines(keepends=True)
     if first:
         _normalize_feature_acceptance(lines)
+        lines = normalize_lists(lines)
         _relocate_page_lead_info(lines)
         _normalize_combo_steps(lines)
+        text = "".join(lines)
         catalog = prepare_catalog(lines, generic=generic)
         lines = expand_actions(lines, catalog)
     section, features, roles = "", {}, set()
@@ -366,7 +372,7 @@ def assemble_prd(text: str, *, first: bool = True, generic: bool = False) -> str
                                 body += " " + failure[1].strip()
                                 lines[n + 1] = ""
                         line = body + " " + marker + line[len(line.rstrip("\r\n")):]
-            line = _confirm_marker(line)
+            line = _confirm_marker(line, n+1)
         lines[n] = line
         if actions and section == "页面规划" and line.startswith("- "):
             _actions(lines, n)

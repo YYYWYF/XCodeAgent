@@ -4,8 +4,9 @@ import re
 from collections.abc import Callable
 
 from app.agents.main import prd_prompts
-from app.agents.main.prd_segment_subdivide import subdivide_features, subdivide_finish, subdivide_pages
+from app.agents.main.prd_segment_subdivide import catalog_ids, subdivide_features, subdivide_finish, subdivide_pages
 from app.services.markdown_fence import unwrap_markdown
+from app.services.prd_format import heading_view
 from app.services.prd_progress import progress
 
 PARTS = (
@@ -99,7 +100,7 @@ def generate_segments(prompt: str, invoke: Callable[[str], str], original: str, 
                         invoke=invoke,
                         cause=exc,
                     )
-            body, _ = unwrap_markdown(raw)
+            body = heading_view(unwrap_markdown(raw)[0])
             if tuple(re.findall(r"(?m)^# +([^\r\n]+?)\s*$", body)) != sections:
                 raise ValueError("章节不完整或出现多余章节")
             if index == 1:
@@ -107,8 +108,8 @@ def generate_segments(prompt: str, invoke: Callable[[str], str], original: str, 
                 if not catalog.strip():
                     raise ValueError("缺少功能目录")
             if index == 2:
-                expected = re.findall(r"(?m)^###? +(?:模块|功能) +`?([a-z0-9_]+)", catalog)
-                actual = re.findall(r"(?m)^###? +(?:模块|功能) +`?([a-z0-9_]+)", body)
+                expected = catalog_ids(catalog)
+                actual = catalog_ids(body)
                 if not expected or expected != actual:
                     raise ValueError("模块或功能与目录不一致")
             parts.append(body.strip())
