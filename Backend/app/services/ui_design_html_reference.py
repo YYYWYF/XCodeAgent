@@ -23,10 +23,10 @@ from app.services.requirement_html_bundle import (
 )
 from app.services.requirement_materials import RequirementDocumentRecord
 
-# 放宽样式与视图模板预算，使 20-35 KB 级真实原型 CSS 与核心渲染模板可完整传入、避免腰斩抽屉/弹窗/甘特样式。
+# 保留完整样式与精炼视图模板预算：既完整传入原型 CSS，又避免把大段命令式增删改逻辑灌入导致模型输出超 32K 截断。
 _MAX_CSS_CHARS = 36_000
 _MAX_HTML_CHARS = 16_000
-_MAX_RENDER_CHARS = 48_000
+_MAX_RENDER_CHARS = 18_000
 _MAX_HINTS_CHARS = 4_000
 _MAX_CSS_FILES = 16
 _STYLE_TAG_RE = re.compile(r"<style\b[^>]*>([\s\S]*?)</style>", re.IGNORECASE)
@@ -60,6 +60,7 @@ _NON_UI_FUNC_NAMES = {
     "exportJSON", "exportCSV", "importJSON", "download", "planReflow", "applyReflow",
     "planStats", "settleAfterRemoval", "autoMergeAdjacent", "reflowAll", "computeConflicts",
     "computeImpact", "describeChange", "packTracks", "pushHistory", "undo",
+    "deleteSeg", "doCommit", "openSegEditModal", "openSplitModal", "openSegModal",
 }
 
 

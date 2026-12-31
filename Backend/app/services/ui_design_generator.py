@@ -241,6 +241,12 @@ def _format_visual_reference_context(
         "If THIS `ProductPlan` page represents one specific sub-view/modal of a multi-view HTML prototype (such as an "
         "impact-analysis page or change-log page), port that corresponding view/table/modal template and reuse the "
         "prototype's exact CSS tokens and visual language.\n"
+        "6. OUTPUT LENGTH & COMPLETION BUDGET (CRITICAL — NEVER TRUNCATE): Keep the entire `.tsx` file compact and "
+        "well under ~55,000 characters (~1,200 lines) so it ALWAYS completes cleanly in one response ending with "
+        "`export default <PageKey>;`. Write `PROTOTYPE_CSS` as compact single-line CSS rules (only selectors used by "
+        "THIS page, no multi-line pretty-printing or comments), keep inline Mock data concise (8–10 realistic items, "
+        "never copying dozens of verbose seed entries), and implement local modal/drawer/filter interactions with "
+        "clean, concise React state instead of porting hundreds of lines of imperative reflow or DOM-mutation code.\n"
         if html_visual_blocks
         else ""
     )
@@ -482,6 +488,21 @@ def _product_fact_boundary_rules() -> str:
         "visible intent and data-action-id must still match ProductPlan exactly.\n"
         "--- END PRODUCT FACT BOUNDARY ---\n"
     )
+
+
+def _extract_continuation_tail(text: str) -> str:
+    """提取截断续写片段：仅剥离 thinking 碎片与可选围栏，绝不因缺少 import/const 而裁掉开头的 JSX 续行。"""
+
+    stripped = strip_thinking_fragments(text).strip()
+    if not stripped:
+        return stripped
+    fence_match = _CODE_FENCE_RE.match(stripped)
+    if fence_match:
+        return fence_match.group("code").strip()
+    fenced = re.search(r"```(?:tsx|ts|jsx|js)?\s*\n(.*?)\n```", stripped, re.DOTALL)
+    if fenced and "export default" in fenced.group(1):
+        return fenced.group(1).strip()
+    return stripped
 
 
 def _extract_tsx_code(text: str) -> str:
@@ -1486,6 +1507,19 @@ def _boundary_error_weight(err: str, *, pure_only: bool = True) -> int | None:
     return score or None
 
 
+def _runtime_error_count(err: str) -> int:
+    """估算语法/AST 未定义变量与未导入组件报错条数，辅助判断局部补丁是否持续收敛。"""
+
+    if not err:
+        return 0
+    count = len(re.findall(r"(?m)^-\s+L\d+\s+", err))
+    count += len(re.findall(r"<stdin>:\d+:\d+:", err))
+    missing_jsx = re.search(r"未 import 或未定义[^：:]*[：:]\s*([^\n。]+)", err)
+    if missing_jsx:
+        count += len([part for part in re.split(r"[,，、\s]+", missing_jsx.group(1).strip()) if part])
+    return count
+
+
 def generate_page_react_code(
     page: dict[str, Any], page_key: str, project_dir: str = "",
     *,
@@ -1633,6 +1667,7 @@ def generate_page_react_code(
     prev_had_non_boundary = (
         not ok and prev_boundary_weight is not None and _boundary_error_weight(err) is None
     )
+    prev_runtime_count = _runtime_error_count(err) if not ok else 0
     while not ok and attempt <= repair_limit:
         # 截断优先续写：代码有实质内容但缺 export default，说明模型在 token
         # 耗尽前一直在正常写代码，只是没写完。此时整页 repair 会丢弃已写好的
@@ -1662,7 +1697,7 @@ def generate_page_react_code(
             )
             raw_content = getattr(result, "content", "")
             content = _coerce_content_text(raw_content)
-            tail = _extract_tsx_code(content)
+            tail = _extract_continuation_tail(content)
             # 续写可能仍带 thinking 碎片/重复开头，拼接前剥掉尾部块里的 import
             # 与已存在的前缀，只保留真正的"后续代码"。
             completed = _merge_truncated_code(code, tail)
@@ -1677,6 +1712,12 @@ def generate_page_react_code(
             ok, err = validate_page_code(project_dir, code, page)
             if ok:
                 break
+            # 续写补全后刷新收敛基线，否则后续局部补丁会把续写前的截断空基线当成“未收敛”。
+            prev_boundary_weight = _boundary_error_weight(err, pure_only=False)
+            prev_had_non_boundary = (
+                prev_boundary_weight is not None and _boundary_error_weight(err) is None
+            )
+            prev_runtime_count = _runtime_error_count(err)
             # 续写后仍不过：若非截断问题则落入下方 repair；若仍截断则放弃续写
             # （continuation_used 已置位），走整页 repair。
 
@@ -1786,10 +1827,12 @@ def generate_page_react_code(
             else:
                 current_weight = _boundary_error_weight(err)
                 current_weight_any = _boundary_error_weight(err, pure_only=False)
-                # 以下三种明显收敛情形均放行快速补丁收尾（总次数仍受 max_bonus_repairs=3 严控）：
+                current_runtime = _runtime_error_count(err)
+                # 以下收敛情形均放行快速补丁收尾（总次数仍受 max_bonus_repairs=3 严控）：
                 # 1) 纯边界错误缺口严格缩小；
                 # 2) 局部补丁显著压低边界缺口但带出少量闭合标签/语法问题（下一轮几秒内可顺手修齐）；
-                # 3) 上轮夹杂语法/AST 问题、本轮已清零语法问题且边界缺口未反弹。
+                # 3) 上轮夹杂语法/AST 问题、本轮已清零语法问题且边界缺口未反弹；
+                # 4) 局部补丁清零全部边界缺口，仅剩少量未定义变量/语法报错，或纯运行时报错严格减少。
                 converged_pure = (
                     prev_boundary_weight is not None
                     and current_weight is not None
@@ -1807,26 +1850,47 @@ def generate_page_react_code(
                     and current_weight is not None
                     and 0 < current_weight <= prev_boundary_weight
                 )
+                cleared_all_boundary_leaving_small_runtime = (
+                    repair_mode == "patch"
+                    and prev_boundary_weight is not None
+                    and current_weight_any is None
+                    and 0 < current_runtime <= 12
+                )
+                converged_runtime_only = (
+                    repair_mode == "patch"
+                    and current_weight_any is None
+                    and prev_runtime_count > 0
+                    and 0 < current_runtime < prev_runtime_count
+                )
                 if (
                     attempt > repair_limit
                     and max_retries >= 1
                     and bonus_repairs_used < max_bonus_repairs
-                    and (converged_pure or converged_patch_with_syntax or cleared_non_boundary)
+                    and (
+                        converged_pure
+                        or converged_patch_with_syntax
+                        or cleared_non_boundary
+                        or cleared_all_boundary_leaving_small_runtime
+                        or converged_runtime_only
+                    )
                 ):
                     bonus_repairs_used += 1
                     repair_limit += 1
                     logger.info(
-                        "ui_design_bonus_repair page_id=%s bonus=%s/%s prev_weight=%s current_weight=%s",
+                        "ui_design_bonus_repair page_id=%s bonus=%s/%s prev_weight=%s current_weight=%s prev_runtime=%s current_runtime=%s",
                         page_id,
                         bonus_repairs_used,
                         max_bonus_repairs,
                         prev_boundary_weight,
                         current_weight if current_weight is not None else current_weight_any,
+                        prev_runtime_count,
+                        current_runtime,
                     )
             prev_boundary_weight = _boundary_error_weight(err, pure_only=False)
             prev_had_non_boundary = (
                 prev_boundary_weight is not None and _boundary_error_weight(err) is None
             )
+            prev_runtime_count = _runtime_error_count(err)
 
     if not ok:
         # 全部重试仍失败：抛出，由节点标记 generation_failed，不写白屏代码。

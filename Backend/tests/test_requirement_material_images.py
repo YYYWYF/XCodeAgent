@@ -155,6 +155,60 @@ class RequirementMaterialImagesTests(unittest.TestCase):
         self.assertEqual(added["visualNotes"], "上方筛选，下方表格")
         self.assertEqual(read_requirement_image(self.root, added["imageIndex"])["mediaType"], "image/png")
 
+    def test_add_html_saves_recognized_html_zip_and_binding_idempotently(self) -> None:
+        """设计阶段新增 HTML 原型/工程 ZIP 经复核后原子落盘并绑定 mode=materials，重传同包幂等不冲突。"""
+        import zipfile
+        from app.services.requirement_document_parser import MaterialFileRequest, MaterialRecognitionEntry, parse_requirement_file
+
+        state = {
+            "workspace": str(self.root), "active_thread_id": "design-thread",
+            "workflow_scope": "application_planning",
+            "requirement_spec": {"confirmation_status": "confirmed"},
+            "product_plan": {"confirmation_status": "confirmed", "pages": self.pages},
+        }
+        graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(values=state)))
+        gate = {"phase": "ui_confirmation", "artifact": "ui_designs", "gateId": "gate", "artifactRevision": "revision"}
+        buf = BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("desk/index.html", '<!DOCTYPE html><html><head><link rel="stylesheet" href="css/base.css"></head><body><main>排期台</main></body></html>')
+            zf.writestr("desk/css/base.css", ".desk{display:grid}")
+        raw_zip = buf.getvalue()
+        base_req = MaterialFileRequest(
+            kind="html", name="desk.zip", mediaType="application/zip",
+            data=base64.b64encode(raw_zip).decode("ascii"),
+        )
+        parsed = parse_requirement_file(base_req)
+        base_req.entries = [MaterialRecognitionEntry(
+            materialId=entry.material_id, name=entry.name, kind="html",
+            observations="排期台原型摘要", visualNotes="浅色甘特工作台", issues=[], sourceLocations=[],
+        ) for entry in parsed.entries]
+
+        request = _MaterialReferenceRequest(
+            action="add_html", workspaceRoot=str(self.root), planningThreadId="design-thread",
+            gateId="gate", artifactRevision="revision", pageId="customers", file=base_req,
+        )
+        with (
+            patch("app.protocols.requirement_materials.checkpoint_thread_exists", new=AsyncMock(return_value=True)),
+            patch("app.graph.application_planning_workflow.application_planning_graph_for_request", new=AsyncMock(return_value=graph)),
+            patch("app.protocols.requirement_materials.application_planning_interrupt_from_snapshot", return_value=gate),
+        ):
+            result = asyncio.run(_run_material_reference_action(request))
+            # 同包再次提交保持幂等，不因已落盘而抛路径冲突。
+            second = asyncio.run(_run_material_reference_action(request))
+        binding = next(item for item in result.data["pageBindings"] if item["pageId"] == "customers")
+        self.assertEqual(binding["mode"], "materials")
+        self.assertEqual(binding["materialIds"], [parsed.entries[0].material_id])
+        self.assertIsNone(binding["primaryMaterialId"])
+        self.assertEqual(second.data["pageBindings"], result.data["pageBindings"])
+        css_on_disk = self.metadata / f"inputs/materials/{parsed.batch_id}/desk/css/base.css"
+        self.assertEqual(css_on_disk.read_text(encoding="utf-8"), ".desk{display:grid}")
+        # 非法 add_html（缺少 file 或传入 document 类型）必须被严格拒绝。
+        with self.assertRaises(ValidationError):
+            _MaterialReferenceRequest(
+                action="add_html", workspaceRoot=str(self.root), planningThreadId="design-thread",
+                gateId="gate", artifactRevision="revision", pageId="customers",
+            )
+
     def test_creation_commits_original_without_copying_to_configuration(self) -> None:
         """创建失败不占用目录，成功后保存原图、文件名和识别候选。"""
         configuration = {

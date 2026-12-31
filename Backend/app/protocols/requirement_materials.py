@@ -23,12 +23,13 @@ from app.services.document_review_assets import require_current_document_review
 from app.services.recovery_checkpoint import checkpoint_thread_exists
 from app.services.requirement_document_parser import MaterialFileRequest
 from app.services.requirement_document_recognition import recognize_requirement_file
+from app.services.requirement_material_files import prepare_requirement_files
 from app.services.requirement_material_merge import (
     RequirementMaterialMergeRequest, merge_requirement_materials,
 )
 from app.services.requirement_materials import (
     MAX_REQUIREMENT_IMAGES, MAX_STORED_REQUIREMENT_IMAGES, RequirementMaterialBinding,
-    add_requirement_reference_image, requirement_material_references,
+    add_requirement_reference_html, add_requirement_reference_image, requirement_material_references,
 )
 from app.services.requirement_material_images import (
     RequirementImageUpload, prepare_requirement_images, read_requirement_image,
@@ -73,10 +74,10 @@ class _ImagesRecognitionRequest(BaseModel):
 
 
 class _MaterialReferenceRequest(BaseModel):
-    """只接受当前规划审阅门身份及一张截图的关联选择。"""
+    """只接受当前规划审阅门身份及单页的截图或 HTML 原型关联操作。"""
 
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
-    action: Literal["get", "set_binding", "get_image", "add_image"]
+    action: Literal["get", "set_binding", "get_image", "add_image", "add_html"]
     workspaceRoot: str = Field(min_length=1, max_length=4096)
     planningThreadId: str = Field(min_length=1, max_length=256)
     gateId: str = Field(min_length=1, max_length=256)
@@ -85,19 +86,24 @@ class _MaterialReferenceRequest(BaseModel):
     imageIndex: int | None = Field(default=None, ge=0, lt=MAX_STORED_REQUIREMENT_IMAGES)
     pageId: str | None = Field(default=None, min_length=1, max_length=256)
     image: RequirementImageUpload | None = None
+    file: MaterialFileRequest | None = None
 
     @model_validator(mode="after")
     def validate_binding_action(self):
-        """查询、绑定、读图与新增截图分别携带且只携带各自字段。"""
+        """查询、绑定、读图、新增截图与新增 HTML 原型分别携带且只携带各自字段。"""
         if (self.action == "set_binding") != (self.binding is not None):
-            raise ValueError("截图关联动作与提交内容不匹配。")
+            raise ValueError("材料关联动作与提交内容不匹配。")
         if (self.action == "get_image") != (self.imageIndex is not None):
             raise ValueError("查看截图需要明确的图片索引。")
         if self.action == "add_image":
-            if not self.pageId or self.image is None or self.binding is not None or self.imageIndex is not None:
+            if not self.pageId or self.image is None or self.file is not None or self.binding is not None or self.imageIndex is not None:
                 raise ValueError("新增截图必须携带目标页面和一份已识别图片。")
-        elif self.pageId is not None or self.image is not None:
-            raise ValueError("目标页面和新图片只能用于新增截图动作。")
+        elif self.action == "add_html":
+            if (not self.pageId or self.file is None or self.file.kind != "html" or not self.file.entries
+                    or self.image is not None or self.binding is not None or self.imageIndex is not None):
+                raise ValueError("新增 HTML 原型必须携带目标页面和一份已识别的 HTML 或原生工程压缩包。")
+        elif self.pageId is not None or self.image is not None or self.file is not None:
+            raise ValueError("目标页面和新材料只能用于新增截图或 HTML 原型动作。")
         return self
 
 
@@ -120,7 +126,7 @@ def requirement_material_capabilities() -> dict[str, Any]:
         },
         "uiDesignReferences": {
             "inputField": f"forwardedProps.{_REFERENCE_STATE}",
-            "actions": ["get", "set_binding", "get_image", "add_image"],
+            "actions": ["get", "set_binding", "get_image", "add_image", "add_html"],
             "bindingModes": ["images", "materials", "none"],
             "customEventName": _REFERENCE_EVENT, "stateSnapshotKey": _REFERENCE_STATE,
             "authority": "current-ui-design-review", "getIsReadOnly": True,
@@ -171,6 +177,13 @@ async def _run_material_reference_action(request: _MaterialReferenceRequest) -> 
                 add_requirement_reference_image, workspace, thread_id, pages, deleted,
                 request.pageId, prepared[0],
             )
+        elif request.action == "add_html":
+            # 前端已完成 HTML/ZIP 识别；这里复核原文件、验证非 React/Vue 工程并原子落盘和绑定本页。
+            prepared_batches = await asyncio.to_thread(prepare_requirement_files, [request.file])
+            projection = await asyncio.to_thread(
+                add_requirement_reference_html, workspace, thread_id, pages, deleted,
+                request.pageId, prepared_batches[0],
+            )
         else:
             projection = requirement_material_references(
                 workspace, thread_id, pages, deleted, binding=request.binding,
@@ -189,7 +202,9 @@ async def _run_material_reference_action(request: _MaterialReferenceRequest) -> 
         message=(
             "截图及识别结果已保存，本次生成即可使用。"
             if request.action == "add_image"
-            else "截图关联已保存，下次生成时生效。" if request.binding else "已读取截图关联。"
+            else "HTML 原型及识别结果已保存，本次生成即可使用。"
+            if request.action == "add_html"
+            else "参考材料关联已保存，下次生成时生效。" if request.binding else "已读取参考材料关联。"
         ),
     )
 

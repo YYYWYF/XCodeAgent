@@ -183,20 +183,31 @@
   }
 }
 
-// 上传入口与选项列表分隔，沿用工作台紫色操作样式，不展示浏览器原生文件控件。
+// 上传入口容器：并排展示「添加 UI 截图」与「添加 HTML 原型」，与选项列表清晰分隔并适配明暗主题。
+.@{class-prefix}-ui-design-artifact-add-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wb-border);
+}
+
+// 上传入口沿用工作台紫色操作样式，不展示浏览器原生文件控件。
 .@{class-prefix}-ui-design-artifact-add-image {
   position: relative;
   display: flex;
-  min-height: 36px;
+  min-height: 34px;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  margin: 6px 0 0;
-  padding: 9px 10px;
-  border-top: 1px solid var(--wb-border);
+  gap: 5px;
+  margin: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--wb-accent-border);
   border-radius: 7px;
   color: var(--wb-accent);
   background: var(--wb-accent-soft);
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;

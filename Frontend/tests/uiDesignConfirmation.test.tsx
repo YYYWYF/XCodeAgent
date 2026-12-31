@@ -525,6 +525,75 @@ test('新增 UI 截图在点击生成时先保存识别结果再提交本页生�
   }
 })
 
+test('参考下拉支持新增单文件 HTML 与 HTML 工程 ZIP，拦截非 HTML ZIP，点击生成先识别保存再提交本页生成', async () => {
+  const restore = installRendererDom()
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
+  let root: ReactTestRenderer | undefined
+  const calls: string[] = []
+  const materialId = 'b'.repeat(64)
+  const reference: RequirementMaterialReference = {
+    imageIndex: null, kind: 'html', materialId, name: '排期台.html', pageName: '排期台.html',
+    observations: '甘特排期台原型', visualNotes: '浅灰底卡片工作台'
+  }
+  const pageBindings: RequirementMaterialBinding[] = [{
+    pageId: 'page-a', mode: 'materials', materialIds: [materialId]
+  }]
+  try {
+    const view = () => createElement(DesignArtifactMaterialsContext.Provider, {
+      value: { materials: [], loading: false, refresh: () => { calls.push('refresh') } }
+    }, createElement(RequirementMaterialReferencesContext.Provider, {
+      value: {
+        current: true, references: [], pageBindings: [], retry: () => { }, setBinding: () => { },
+        addImage: async () => ({ references: [], pageBindings: [] }),
+        addHtml: async (file: File, pageId: string) => {
+          calls.push(`saveHtml:${file.name}:${pageId}`)
+          return { references: [reference], pageBindings }
+        }
+      }
+    }, createElement(UiDesignArtifactTable, {
+      pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
+      templates: [], templateDraftIds: {}, activePageId: '', actingPageIds: [], generationSlotsFull: false,
+      savingScreenshotBinding: false, stoppingPageIds: [],
+      onView: () => { }, onSelectTemplate: () => { }, onGenerateTemplate: () => { },
+      onRegenerate: (pageId) => { calls.push(`generate:${pageId}`) }, onStop: () => { }
+    })))
+    await act(async () => { root = create(view()) })
+    await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('reference') })
+    const dropdown = root!.root.findAllByType(Select)[1].props.dropdownRender(createElement('div'))
+    let dropdownRoot: ReactTestRenderer | undefined
+    await act(async () => { dropdownRoot = create(createElement('div', {}, dropdown)) })
+    const inputs = dropdownRoot!.root.findAll((node) => node.type === 'input' && node.props.type === 'file')
+    assert.equal(inputs.length, 2, '下拉底部应同时提供 UI 截图与 HTML 原型两个上传入口')
+    assert.equal(inputs[1].props.accept, '.html,.zip')
+
+    // 1. 选入非标准 ZIP 文件应立即拦截报错，不进入待上传草稿。
+    const badZip = new File([new TextEncoder().encode('not a zip')], '坏包.zip', { type: 'application/zip' })
+    await act(async () => {
+      inputs[1].props.onChange({ currentTarget: { files: [badZip], value: 'bad' } })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.match(JSON.stringify(root!.toJSON()), /不是有效的 ZIP/)
+
+    // 2. 选入有效单文件 HTML 后点击生成，应先走 addHtml 保存绑定再刷新材料并生成。
+    const htmlFile = new File(['<html><body><main>demo</main></body></html>'], '排期台.html', { type: 'text/html' })
+    await act(async () => { inputs[1].props.onChange({ currentTarget: { files: [htmlFile], value: 'ok' } }) })
+    await act(async () => { dropdownRoot!.unmount() })
+    assert.match(JSON.stringify(root!.toJSON()), /待上传：排期台\.html/)
+    assert.equal(root!.root.findAllByType(Select)[1].props.placeholder, '待上传 HTML 原型')
+    const generate = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')!
+    await act(async () => {
+      generate.props.onClick()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    assert.deepEqual(calls, ['saveHtml:排期台.html:page-a', 'refresh', 'generate:page-a'])
+  } finally {
+    if (root) await act(async () => root!.unmount())
+    restore()
+  }
+})
+
 test('默认模式清除旧参考绑定，只显示短横线并直接生成', async () => {
   const restore = installRendererDom()
   Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })

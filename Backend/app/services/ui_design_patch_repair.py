@@ -169,6 +169,9 @@ def apply_or_extract_repair(
         else:
             patched, applied, skipped = apply_tsx_patch_batch(prev_code, batch)
             if applied > 0:
+                # 保护已有默认导出不被坏补丁截断或误删，避免局部补丁把整页破坏为空导出。
+                if re.search(r"\bexport\s+default\b", prev_code) and not re.search(r"\bexport\s+default\b", patched):
+                    return prev_code, "empty", ["补丁误删了 export default 导出，已拒绝应用"]
                 return patched, "patch", skipped
             return prev_code, "empty", skipped or ["补丁未产生任何有效改动"]
     # 模型偶发忽略 JSON 格式直接返回完整 TSX（或单测直接返回完整代码）：平滑接纳。

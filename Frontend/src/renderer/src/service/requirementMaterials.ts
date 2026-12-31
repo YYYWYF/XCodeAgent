@@ -13,6 +13,7 @@ import type {
   RequirementMaterialScope, RequirementMaterialListResult, RequirementMaterialContent, RequirementMaterialAssetContent
 } from './requirementMaterialBrowser'
 import { readMaterialLiveOutput, type MaterialLiveOutput } from './requirementMaterialLiveOutput'
+import { recognizeRequirementFile, requirementFileMediaType } from './requirementMaterialFiles'
 export { createRequirementMaterialHtmlPreview } from './requirementMaterialBrowser'
 export type {
   RequirementMaterialScope, RequirementMaterialMetadata, RequirementMaterialListResult,
@@ -215,6 +216,52 @@ async function addRequirementMaterialImage(
   }
 }
 
+/** 显式生成时识别并落盘单文件 HTML 或原生 HTML 工程 ZIP，保存动作由后端原子绑定本页。 */
+async function addRequirementMaterialHtml(
+  review: RequirementMaterialReview, file: File, pageId: string, signal: AbortSignal,
+  onProgress: (message: string) => void
+): Promise<RequirementMaterialReferenceResult> {
+  const mediaType = requirementFileMediaType(file, 'html')
+  if (!mediaType) throw new Error('请选择不超过 16 MB 的 HTML 或原生 HTML 工程 ZIP 文件。')
+  onProgress('正在识别 HTML 原型…')
+  const evidence = await recognizeRequirementFile(file, 'html', signal, (progress) => onProgress(progress))
+  signal.throwIfAborted()
+  const data = await readLocalFileBase64(file, 'HTML 原型')
+  signal.throwIfAborted()
+  onProgress('正在保存 HTML 原型及识别结果…')
+  const agent = createMaterialAgent()
+  /** 中止本次独立材料动作，防止旧审阅门继续消费 HTML 原型。 */
+  const abort = (): void => { agent.abortRun() }
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    const { result } = await agent.runAgent({ forwardedProps: { requirementMaterialReferences: {
+      ...review, action: 'add_html', pageId, file: {
+        kind: 'html',
+        name: file.name,
+        mediaType,
+        data,
+        entries: evidence.entries.map((entry) => ({
+          materialId: entry.materialId,
+          name: entry.name,
+          kind: entry.kind,
+          observations: entry.observations,
+          visualNotes: entry.visualNotes,
+          issues: entry.issues,
+          sourceLocations: entry.sourceLocations
+        }))
+      }
+    } } })
+    signal.throwIfAborted()
+    const saved = readReferenceResult(result)
+    if (saved.pageBindings.find((binding) => binding.pageId === pageId)?.mode !== 'materials') {
+      throw new Error('HTML 原型已保存但未收到本页绑定，请重试。')
+    }
+    return saved
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 type MaterialReferenceState = RequirementMaterialReferenceResult & {
   scope: string
   loading?: boolean
@@ -234,6 +281,7 @@ type MaterialReferenceController = {
   retry: () => void
   setBinding: (binding: RequirementMaterialBinding) => void
   addImage?: (file: File, pageId: string) => Promise<RequirementMaterialReferenceResult>
+  addHtml?: (file: File, pageId: string) => Promise<RequirementMaterialReferenceResult>
   readImage?: (imageIndex: number, signal: AbortSignal) => Promise<string>
 }
 
@@ -320,6 +368,41 @@ export function useRequirementMaterialReferences(
     }
   }, [workspaceRoot, scope, thread, gateId, artifactRevision])
 
+  /** 新 HTML 原型或原生工程 ZIP 仅由显式生成发起，与新增截图共享保存锁，保存成功才允许生成。 */
+  const addHtml = useCallback(async (file: File, pageId: string): Promise<RequirementMaterialReferenceResult> => {
+    if (!workspaceRoot || !scope || !gateId || !artifactRevision || activeScope.current !== scope) {
+      throw new Error('请返回当前 UI 设计稿审阅卡添加 HTML 原型。')
+    }
+    if (!pageId || pending.current) throw new Error('参考材料正在处理，请稍后重试。')
+    const abort = new AbortController()
+    pending.current = abort
+    setState((previous) => ({ scope, references: previous.scope === scope ? previous.references : [],
+      pageBindings: previous.scope === scope ? previous.pageBindings : [], savingPageId: pageId,
+      progress: '正在识别 HTML 原型…' }))
+    /** 只更新仍属于本门、本次请求的进度，不让迟到状态污染下一门。 */
+    const onProgress = (progress: string): void => {
+      if (!abort.signal.aborted && pending.current === abort && activeScope.current === scope) {
+        setState((previous) => ({ ...previous, progress }))
+      }
+    }
+    try {
+      const result = await addRequirementMaterialHtml({ workspaceRoot, planningThreadId: thread, gateId, artifactRevision },
+        file, pageId, abort.signal, onProgress)
+      abort.signal.throwIfAborted()
+      if (pending.current !== abort || activeScope.current !== scope) throw new Error('当前 UI 审阅门已失效，请重新选择 HTML 原型。')
+      setState({ scope, ...result })
+      return result
+    } catch (reason: unknown) {
+      if (pending.current === abort && activeScope.current === scope) {
+        setState((previous) => ({ ...previous, loading: false, savingPageId: undefined, progress: undefined,
+          error: reason instanceof Error ? reason.message : '参考材料操作失败，请重试。' }))
+      }
+      throw reason
+    } finally {
+      if (pending.current === abort) pending.current = undefined
+    }
+  }, [workspaceRoot, scope, thread, gateId, artifactRevision])
+
   /** 图片读取不进入关联缓存，HTML 索引和当前审阅门之外的读取一律拒绝。 */
   const readImage = useCallback((imageIndex: number, signal: AbortSignal): Promise<string> => {
     if (!workspaceRoot || !scope || activeScope.current !== scope || !gateId || !artifactRevision) {
@@ -336,7 +419,7 @@ export function useRequirementMaterialReferences(
     current, references: visible?.references, pageBindings: visible?.pageBindings,
     loading: current && (!visible || visible.loading), savingPageId: current ? visible?.savingPageId : undefined,
     progress: current ? visible?.progress : undefined,
-    error: current ? visible?.error : undefined, retry: () => request(), setBinding: request, addImage, readImage
+    error: current ? visible?.error : undefined, retry: () => request(), setBinding: request, addImage, addHtml, readImage
   }
 }
 

@@ -10,6 +10,10 @@ import { isUiDesignPageDeleted, uiDesignPageStatus } from '../../service/uiDesig
 import {
   MAX_REQUIREMENT_IMAGE_BYTES, REQUIREMENT_IMAGE_ACCEPT, RequirementMaterialReferencesContext, requirementImageMediaType
 } from '../../service/requirementMaterials'
+import {
+  MAX_REQUIREMENT_FILE_BYTES, REQUIREMENT_HTML_ACCEPT, requirementFileMediaType
+} from '../../service/requirementMaterialFiles'
+import { inspectRequirementZipFile } from '../../service/requirementMaterialZipCheck'
 import type { RequirementMaterialBinding } from '../../service/requirementMaterials'
 import { DesignArtifactMaterialsContext } from '../AiChatPanel/components/DesignArtifactWorkspace/designArtifactMaterials'
 import IterationBadge from '../IterationBadge'
@@ -113,7 +117,7 @@ export default function UiDesignArtifactTable({
   const { materials, loading: materialsLoading, refresh } = useContext(DesignArtifactMaterialsContext)
   const materialController = useContext(RequirementMaterialReferencesContext)
   const [modeDrafts, setModeDrafts] = useState<Record<string, DesignMode>>({})
-  const [fileDrafts, setFileDrafts] = useState<Record<string, File>>({})
+  const [fileDrafts, setFileDrafts] = useState<Record<string, { file: File; kind: 'image' | 'html' }>>({})
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, string>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
   // 已生成页面点击「重新配置」后才开放编辑；未点「重新生成」前原设计稿保持不变。
@@ -276,41 +280,66 @@ export default function UiDesignArtifactTable({
     })
   }
 
-  /** 文件选择只保留本页内存草稿；取消不改变已有绑定，非法图片不替换有效草稿。 */
-  const selectFile = (pageId: string, file?: File): void => {
+  /** 文件选择只保留本页内存草稿；支持 UI 截图、单文件 HTML 或原生 HTML 工程 ZIP，非法文件与 React/Vue 工程当场拦截。 */
+  const selectFile = (pageId: string, kind: 'image' | 'html', file?: File): void => {
     if (!file || !editable.current || busy) return
-    if (!requirementImageMediaType(file) || !file.size || file.size > MAX_REQUIREMENT_IMAGE_BYTES) {
-      setErrors((current) => ({ ...current, [pageId]: '请选择不超过 8 MB 的 PNG、JPG 或 JPEG 图片。' }))
+    if (kind === 'image') {
+      if (!requirementImageMediaType(file) || !file.size || file.size > MAX_REQUIREMENT_IMAGE_BYTES) {
+        setErrors((current) => ({ ...current, [pageId]: '请选择不超过 8 MB 的 PNG、JPG 或 JPEG 图片。' }))
+        return
+      }
+      setFileDrafts((current) => ({ ...current, [pageId]: { file, kind: 'image' } }))
+      setModeDrafts((current) => ({ ...current, [pageId]: 'reference' }))
+      setErrors((current) => ({ ...current, [pageId]: '' }))
       return
     }
-    setFileDrafts((current) => ({ ...current, [pageId]: file }))
+    if (!requirementFileMediaType(file, 'html') || !file.size || file.size > MAX_REQUIREMENT_FILE_BYTES) {
+      setErrors((current) => ({ ...current, [pageId]: '请选择不超过 16 MB 的 HTML 或原生 HTML 工程 ZIP 文件。' }))
+      return
+    }
+    if (file.name.toLowerCase().endsWith('.zip')) {
+      void inspectRequirementZipFile(file).then((check) => {
+        if (!mounted.current || !editable.current) return
+        if (!check.ok) {
+          setErrors((current) => ({ ...current, [pageId]: check.message }))
+          return
+        }
+        setFileDrafts((current) => ({ ...current, [pageId]: { file, kind: 'html' } }))
+        setModeDrafts((current) => ({ ...current, [pageId]: 'reference' }))
+        setErrors((current) => ({ ...current, [pageId]: '' }))
+      })
+      return
+    }
+    setFileDrafts((current) => ({ ...current, [pageId]: { file, kind: 'html' } }))
     setModeDrafts((current) => ({ ...current, [pageId]: 'reference' }))
     setErrors((current) => ({ ...current, [pageId]: '' }))
   }
 
-  /** 点击生成后才处理新图；保存成功才退出重新配置并提交生成，失败保留本页草稿和旧设计稿供重试。 */
+  /** 点击生成后才处理新上传截图或 HTML 原型；保存成功才退出重新配置并提交生成，失败保留本页草稿和旧设计稿供重试。 */
   const generateReference = async (pageId: string): Promise<void> => {
     if (!editable.current || busy || uploadPending.current) return
-    const file = fileDrafts[pageId]
-    if (!file) {
+    const draft = fileDrafts[pageId]
+    if (!draft) {
       exitReconfigure(pageId)
       onRegenerate(pageId)
       return
     }
-    if (!materialController?.addImage) return
+    const handler = draft.kind === 'html' ? materialController?.addHtml : materialController?.addImage
+    if (!handler) return
     uploadPending.current = true
     setUploadingPageId(pageId)
     setErrors((current) => ({ ...current, [pageId]: '' }))
     try {
-      await materialController.addImage(file, pageId)
+      await handler(draft.file, pageId)
       if (!mounted.current || !editable.current) return
       exitReconfigure(pageId)
       refresh?.()
       onRegenerate(pageId)
     } catch (reason: unknown) {
+      const label = draft.kind === 'html' ? 'HTML 原型' : '截图'
       if (mounted.current) setErrors((current) => ({
         ...current,
-        [pageId]: reason instanceof Error ? reason.message : '截图处理失败，旧稿和待上传截图已保留，请重试。'
+        [pageId]: reason instanceof Error ? reason.message : `${label}处理失败，旧稿和待上传材料已保留，请重试。`
       }))
     } finally {
       uploadPending.current = false
@@ -372,11 +401,12 @@ export default function UiDesignArtifactTable({
     }
     const mode = modeFor(page)
     const binding = bindingFor(pageId)
-    const file = fileDrafts[pageId]
+    const draft = fileDrafts[pageId]
     const selectedTemplateId = templateDraftIds[pageId] || page.template_id || ''
-    const referenceMissing = mode === 'reference' && (file ? !materialController?.addImage :
-      !['images', 'materials'].includes(binding?.mode || '') ||
-      Boolean(referenceDrafts[pageId] && !binding?.materialIds.includes(referenceDrafts[pageId])))
+    const referenceMissing = mode === 'reference' && (draft
+      ? (draft.kind === 'html' ? !materialController?.addHtml : !materialController?.addImage)
+      : !['images', 'materials'].includes(binding?.mode || '') ||
+        Boolean(referenceDrafts[pageId] && !binding?.materialIds.includes(referenceDrafts[pageId])))
     const templateMissing = mode === 'template' && !selectedTemplateId
     const defaultMissing = mode === 'default' && Boolean(materialController?.current &&
       ((binding && binding.mode !== 'none') || (materialController.error && !binding)))
@@ -384,10 +414,10 @@ export default function UiDesignArtifactTable({
     const generateDisabled = disabled || busy || generating || !isActionable(page) ||
       referenceMissing || templateMissing || defaultMissing
     const generateTitle = syncingReferences
-      ? matchingDefaultScreenshots ? '正在分析上传截图与页面的匹配关系，请稍候…' : '正在读取页面参考绑定，请稍候…'
+      ? matchingDefaultScreenshots ? '正在分析上传的原型/截图与页面的匹配关系，请稍候…' : '正在读取页面参考绑定，请稍候…'
       : !isActionable(page) ? '旧页面（需求未变更），无需重新生成'
         : templateMissing ? '请先选择模板'
-          : referenceMissing ? '请先保存本页参考材料或添加 UI 截图'
+          : referenceMissing ? '请先保存本页参考材料或添加 UI 截图 / HTML 原型'
             : defaultMissing ? '请先确认本页已清除参考材料绑定'
               : undefined
     return (
@@ -557,25 +587,37 @@ export default function UiDesignArtifactTable({
               loading={materialsLoading || materialController?.loading}
               onChange={(materialId: string) => changeReference(pageId, materialId)}
               options={referenceMaterials.map((material) => ({ value: material.materialId, label: material.name }))}
-              placeholder={fileDrafts[pageId] ? (uploadingHere ? '正在识别 UI 截图…' : '待上传 UI 截图') : '选择参考材料'}
+              placeholder={fileDrafts[pageId]
+                ? (uploadingHere
+                    ? (fileDrafts[pageId].kind === 'html' ? '正在识别 HTML 原型…' : '正在识别 UI 截图…')
+                    : (fileDrafts[pageId].kind === 'html' ? '待上传 HTML 原型' : '待上传 UI 截图'))
+                : '选择参考材料'}
               popupClassName={cx('ui-design-artifact-select-popup')}
-              dropdownRender={(menu) => <>{menu}<label className={cx('ui-design-artifact-add-image', locked && 'is-disabled')}>
-                <PlusOutlined /> 添加 UI 截图
-                <input type="file" accept={REQUIREMENT_IMAGE_ACCEPT} disabled={locked}
-                  aria-label={`为${page.name || pageId}添加 UI 截图`}
-                  onChange={(event) => { selectFile(pageId, event.currentTarget.files?.[0]); event.currentTarget.value = '' }} />
-              </label></>}
+              dropdownRender={(menu) => <>{menu}<div className={cx('ui-design-artifact-add-actions')}>
+                <label className={cx('ui-design-artifact-add-image', locked && 'is-disabled')}>
+                  <PlusOutlined /> 添加 UI 截图
+                  <input type="file" accept={REQUIREMENT_IMAGE_ACCEPT} disabled={locked}
+                    aria-label={`为${page.name || pageId}添加 UI 截图`}
+                    onChange={(event) => { selectFile(pageId, 'image', event.currentTarget.files?.[0]); event.currentTarget.value = '' }} />
+                </label>
+                <label className={cx('ui-design-artifact-add-image', 'ui-design-artifact-add-html', locked && 'is-disabled')}>
+                  <PlusOutlined /> 添加 HTML 原型
+                  <input type="file" accept={REQUIREMENT_HTML_ACCEPT} disabled={locked}
+                    aria-label={`为${page.name || pageId}添加 HTML 原型`}
+                    onChange={(event) => { selectFile(pageId, 'html', event.currentTarget.files?.[0]); event.currentTarget.value = '' }} />
+                </label>
+              </div></>}
               size="middle"
               value={selectedReference}
             />
             {fileDrafts[pageId] ? <Text className={cx('ui-design-artifact-source-text')}>
               {uploadingHere
-                ? `正在识别：${fileDrafts[pageId].name}`
-                : `待上传：${fileDrafts[pageId].name}（点击${reconfiguring ? '重新生成' : '生成'}时识别）`}
+                ? `正在识别：${fileDrafts[pageId].file.name}`
+                : `待上传：${fileDrafts[pageId].file.name}（点击${reconfiguring ? '重新生成' : '生成'}时识别）`}
             </Text> : null}
             {uploadingHere ?
               <span role="status" className={cx('ui-design-artifact-reference-progress')}>
-                {materialController?.progress || '正在处理截图…'}
+                {materialController?.progress || (fileDrafts[pageId]?.kind === 'html' ? '正在处理 HTML 原型…' : '正在处理截图…')}
               </span> : null}
             {errors[pageId] || materialController?.error ?
               <span role="alert" className={cx('ui-design-artifact-reference-error')}>{errors[pageId] || materialController?.error}</span> : null}

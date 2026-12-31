@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -417,6 +418,95 @@ def add_requirement_reference_image(
         raise ValueError("材料识别结果过多，无法添加截图。")
     write_runtime_requirement_image(root, prepared)
     runtime = root / WORKSPACE_ARTIFACT_DIR / MATERIALS_RELATIVE_PATH.parent
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    _material_directories(root)
+    _replace_manifest(root, original, updated)
+    return RequirementMaterialReferences(references=_project_references(updated), pageBindings=_project_bindings(updated))
+
+
+def _pick_primary_html_entry(entries: list[Any]) -> Any:
+    """多页面 HTML ZIP 绑定单页时优先选用路径最短的 index.html，否则取首个 HTML 条目。"""
+    index_candidates = [
+        entry for entry in entries
+        if PurePosixPath(entry.name).name.casefold() == "index.html"
+    ]
+    if index_candidates:
+        return min(index_candidates, key=lambda item: (len(PurePosixPath(item.name).parts), item.name.casefold()))
+    return entries[0]
+
+
+def add_requirement_reference_html(
+    workspace: str, thread_id: str, pages: list[dict], deleted_ids: set[str],
+    page_id: str, batch: Any,
+) -> RequirementMaterialReferences:
+    """在当前规划锁内追加已识别 HTML 原型（单文件或工程 ZIP）并绑定本页，保留旧材料与其他页面选择。"""
+    from app.services.requirement_material_files import _material_target, _write_material_bytes
+
+    root = Path(workspace)
+    if page_id not in _reference_pages(pages, deleted_ids):
+        raise ValueError("所选页面已不存在或已删除，不能添加 HTML 原型。")
+    if not getattr(batch, "entries", None) or any(entry.kind != "html" for entry in batch.entries):
+        raise ValueError("仅支持上传已识别的 HTML 原型或原生 HTML 工程压缩包。")
+    try:
+        original = _read_material_bytes(root)
+    except FileNotFoundError:
+        original = None
+    manifest = _RequirementMaterials.model_validate_json(original) if original is not None else None
+    if manifest is not None and manifest.thread_id != thread_id:
+        raise ValueError("材料清单不属于当前规划线程，不能追加 HTML 原型。")
+
+    documents = list(manifest.documents) if manifest else []
+    existing_doc_ids = {doc.material_id for doc in documents}
+    new_records: list[RequirementDocumentRecord] = []
+    for entry in batch.entries:
+        result = entry.recognition
+        if result is None or (result.material_id, result.name, result.kind) != (
+            entry.material_id, entry.name, entry.kind,
+        ):
+            raise ValueError("HTML 原型缺少匹配的原识别结果，不能保存。")
+        if entry.material_id in existing_doc_ids:
+            continue
+        new_records.append(RequirementDocumentRecord(
+            materialId=entry.material_id, name=entry.name, kind=entry.kind,
+            relativePath=entry.relative_path, mediaType=entry.media_type,
+            sha256=hashlib.sha256(entry.raw).hexdigest(), size=len(entry.raw),
+            observations=result.observations, visualNotes=result.visual_notes,
+            issues=result.issues, sourceLocations=result.source_locations,
+        ))
+        existing_doc_ids.add(entry.material_id)
+    if len(documents) + len(new_records) > MAX_REQUIREMENT_DOCUMENTS:
+        raise ValueError("工作区需求文档与 HTML 原型数量已达上限，不能再添加。")
+
+    primary_entry = _pick_primary_html_entry(list(batch.entries))
+    binding = RequirementMaterialBinding(
+        pageId=page_id, mode="materials", materialIds=[primary_entry.material_id], primaryMaterialId=None,
+    )
+    bindings = [item for item in manifest.page_bindings if item.pageId != page_id] if manifest else []
+    updated = _RequirementMaterials(
+        thread_id=thread_id,
+        images=list(manifest.images) if manifest else [],
+        documents=[*documents, *new_records],
+        page_bindings=[*bindings, binding],
+    )
+    if len(updated.model_dump_json(by_alias=True).encode("utf-8")) > _MAX_MANIFEST_BYTES:
+        raise ValueError("材料识别结果过多，无法添加 HTML 原型。")
+
+    metadata = root / WORKSPACE_ARTIFACT_DIR
+    written_paths: set[str] = set()
+    for item in [*batch.entries, *batch.resources]:
+        if item.relative_path in written_paths:
+            raise ValueError("材料条目使用了重复保存路径。")
+        written_paths.add(item.relative_path)
+        target = _material_target(metadata, item.relative_path)
+        if target.exists() or target.is_symlink():
+            if target.is_symlink() or not target.is_file():
+                raise ValueError("材料保存路径冲突或不安全，无法保存 HTML 原型。")
+            if hashlib.sha256(target.read_bytes()).hexdigest() != hashlib.sha256(item.raw).hexdigest():
+                raise ValueError("材料保存路径已存在不同内容的文件，无法覆盖。")
+            continue
+        _write_material_bytes(metadata, item.relative_path, item.raw)
+
+    runtime = metadata / MATERIALS_RELATIVE_PATH.parent
     runtime.mkdir(mode=0o700, exist_ok=True)
     _material_directories(root)
     _replace_manifest(root, original, updated)

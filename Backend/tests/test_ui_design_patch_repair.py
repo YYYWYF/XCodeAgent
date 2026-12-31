@@ -399,6 +399,72 @@ class UiDesignRetryInstructionTests(unittest.TestCase):
             final_code = generate_page_react_code(page, "Board")
         self.assertIn('data-action-id="a3"', final_code)
 
+    def test_patch_cannot_delete_export_default(self) -> None:
+        """局部补丁若误删原代码中的 export default 必须被拒绝，保留原稿不破坏导出。"""
+
+        from app.services.ui_design_patch_repair import apply_or_extract_repair
+
+        prev = "import React from 'react';\nconst Board = () => <div />;\nexport default Board;\n"
+        destructive = json.dumps({"edits": [{"old_string": "export default Board;", "new_string": ""}]})
+        code, mode, notes = apply_or_extract_repair(prev, destructive, lambda x: x)
+        self.assertEqual(mode, "empty")
+        self.assertEqual(code, prev)
+        self.assertTrue(any("export default" in note for note in notes))
+
+    def test_bonus_patch_triggers_after_continuation_when_boundary_cleared_leaving_runtime_errors(self) -> None:
+        """截断续写后刷新收敛基线：局部补丁清零全部边界缺口且仅剩少量未定义变量时放行快速补丁收尾。"""
+
+        from types import SimpleNamespace
+        from app.services.ui_design_generator import generate_page_react_code
+
+        page = {
+            "pageId": "board",
+            "name": "排期台",
+            "information_items": [],
+            "actions": [{"actionId": "a1", "label": "操作1"}],
+        }
+        truncated = (
+            "import React from 'react';\nimport { Button } from 'antd';\n"
+            + f"const pad = '{'x' * 420}';\n"
+            + "const Board = () => {\n  return <div>{pad}"
+        )
+        tail = "<Button>{s}</Button></div>;\n};\nexport default Board;\n"
+        patch1 = json.dumps({
+            "edits": [{"old_string": "<Button>{s}</Button>", "new_string": "<Button data-action-id=\"a1\" data-control-id=\"a1-c\">{s}</Button>"}]
+        })
+        patch2 = json.dumps({
+            "edits": [{"old_string": "{s}", "new_string": "ok"}]
+        })
+        responses = iter([
+            SimpleNamespace(content=truncated),
+            SimpleNamespace(content=tail),
+            SimpleNamespace(content=patch1),
+            SimpleNamespace(content=patch2),
+        ])
+        validation_results = iter([
+            (False, "生成的代码为空、过短或缺少 `export default` 导出。"),
+            (
+                False,
+                "以下运行时代码问题会导致白屏或 ReferenceError：\n"
+                "- L4 引用了未声明的变量或标识 `s`，运行时会抛出 ReferenceError: s is not defined 白屏。\n\n"
+                "UI 设计稿越过或遗漏了 ProductPlan 产品事实边界：\n"
+                "- 业务操作标记必须与 ProductPlan actions 完全一致（缺少：['a1']；越界：无）。",
+            ),
+            (
+                False,
+                "以下运行时代码问题会导致白屏或 ReferenceError：\n"
+                "- L4 引用了未声明的变量或标识 `s`，运行时会抛出 ReferenceError: s is not defined 白屏。",
+            ),
+            (True, ""),
+        ])
+        with patch("app.services.ui_design_generator._create_ui_design_model", return_value=object()), \
+             patch("app.services.ui_design_generator._invoke_ui_design_model", side_effect=lambda *_a, **_kw: next(responses)), \
+             patch("app.services.ui_design_generator.validate_page_code", side_effect=lambda *_a, **_kw: next(validation_results)), \
+             patch("app.services.ui_design_generator.Settings.from_env", return_value=SimpleNamespace(ui_design_max_retries=1, material_model_transport="direct")):
+            final_code = generate_page_react_code(page, "Board")
+        self.assertIn('data-action-id="a1"', final_code)
+        self.assertNotIn("{s}", final_code)
+
 
 if __name__ == "__main__":
     unittest.main()
