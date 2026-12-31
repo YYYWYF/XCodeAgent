@@ -1,4 +1,4 @@
-"""从已落盘的 HTML 原型（单文件或工程 ZIP）提取有界视觉骨架与样式规范，供 UI 设计稿高保真还原。"""
+"""从已落盘的 HTML 原型（单文件或工程 ZIP）提取完整样式表、DOM 骨架与 JS 视图渲染模板，供 UI 设计稿高保真移植。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from app.branding import WORKSPACE_ARTIFACT_DIR
 from app.services.requirement_document_formats import (
     _DATA_URL_END,
     _DATA_URL_HEADER,
@@ -24,8 +23,10 @@ from app.services.requirement_html_bundle import (
 )
 from app.services.requirement_materials import RequirementDocumentRecord
 
-_MAX_CSS_CHARS = 14_000
-_MAX_HTML_CHARS = 10_000
+# 放宽样式与视图模板预算，使 20-35 KB 级真实原型 CSS 与核心渲染模板可完整传入、避免腰斩抽屉/弹窗/甘特样式。
+_MAX_CSS_CHARS = 36_000
+_MAX_HTML_CHARS = 16_000
+_MAX_RENDER_CHARS = 48_000
 _MAX_HINTS_CHARS = 4_000
 _MAX_CSS_FILES = 16
 _STYLE_TAG_RE = re.compile(r"<style\b[^>]*>([\s\S]*?)</style>", re.IGNORECASE)
@@ -46,6 +47,20 @@ _JS_VISUAL_CONST_RE = re.compile(
     r"""(?:const|let|var)\s+([A-Za-z_$][\w$]*(?:COLOR|PALETTE|THEME|STATUS|STYLE|WIDTH|HEIGHT|LEFT_W|BAR|LINE_COLOR|TEAM_COLOR|BADGE)[A-Za-z0-9_$]*)\s*=\s*([^\n;]{2,600})""",
     re.IGNORECASE,
 )
+_JS_FUNCTION_HEAD_RE = re.compile(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{")
+_UI_RENDER_MARKERS_RE = re.compile(
+    r"innerHTML|insertAdjacentHTML|openModal|<(?:/?(?:div|span|header|section|main|aside|footer|table|thead|tbody|tr|th|td|button|input|select|option|label|ul|li|svg|path|h[1-6]|p|b|strong))\b|class\s*=\s*['\"\\]|--wkbg|--ppd",
+    re.IGNORECASE,
+)
+_UI_FUNC_NAME_RE = re.compile(
+    r"^(?:render|draw|open[A-Z]|show[A-Z]|freeze|weekBG|impactTable|updateBar|updateFilter|highlightSide|toast)",
+)
+_NON_UI_FUNC_NAMES = {
+    "load", "persist", "normalize", "reindex", "filterFromToday", "applyBlackouts",
+    "exportJSON", "exportCSV", "importJSON", "download", "planReflow", "applyReflow",
+    "planStats", "settleAfterRemoval", "autoMergeAdjacent", "reflowAll", "computeConflicts",
+    "computeImpact", "describeChange", "packTracks", "pushHistory", "undo",
+}
 
 
 def _compact_data_urls(text: str) -> str:
@@ -92,6 +107,103 @@ def _looks_like_html_markup(name: str, text: str) -> bool:
     if any(token in lower_name for token in ("markup", "html", "template", "layout")):
         return bool(re.search(r"<(?:header|main|section|aside|footer|nav|table|div)\b", text, re.IGNORECASE))
     return len(text) >= 160 and bool(re.search(r"<(?:header|main|section|aside|footer)\b", text, re.IGNORECASE))
+
+
+def _scan_balanced_brace_block(text: str, open_brace_index: int) -> int:
+    """从函数开大括号出发词法扫描匹配的闭大括号位置（跳过字符串与注释），不匹配返回 -1。"""
+    depth = 0
+    i = open_brace_index
+    length = len(text)
+    quote: str | None = None
+    in_line_comment = False
+    in_block_comment = False
+
+    while i < length:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < length else ""
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if quote is not None:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _extract_js_render_templates(script_texts: list[str]) -> str:
+    """从原型 JS 中抽取负责拼装界面 DOM / 卡片 / 甘特条 / 抽屉 / 弹窗的视图渲染函数，剔除大段假数据与纯算法。"""
+    selected: list[str] = []
+    seen_names: set[str] = set()
+    used_chars = 0
+
+    for script in script_texts:
+        cursor = 0
+        while cursor < len(script):
+            match = _JS_FUNCTION_HEAD_RE.search(script, cursor)
+            if not match:
+                break
+            name = match.group(1)
+            open_idx = match.end() - 1
+            close_idx = _scan_balanced_brace_block(script, open_idx)
+            if close_idx < 0:
+                cursor = match.end()
+                continue
+            cursor = close_idx + 1
+            if name in seen_names or name in _NON_UI_FUNC_NAMES:
+                continue
+            block = script[match.start():close_idx + 1].strip()
+            # 跳过过短工具函数或超长整页包装函数（只取单个视图渲染模块）。
+            if len(block) < 40 or len(block) > 10_000:
+                continue
+            if not (_UI_FUNC_NAME_RE.match(name) or _UI_RENDER_MARKERS_RE.search(block)):
+                continue
+            if not _UI_RENDER_MARKERS_RE.search(block):
+                continue
+            cleaned = _compact_data_urls(block)
+            extra = len(cleaned) + (2 if selected else 0)
+            if used_chars + extra > _MAX_RENDER_CHARS:
+                remaining = _MAX_RENDER_CHARS - used_chars - 40
+                if remaining > 300:
+                    selected.append(cleaned[:remaining].rstrip() + "\n// ...已按预算截断...")
+                return "\n\n".join(selected)
+            seen_names.add(name)
+            selected.append(cleaned)
+            used_chars += extra
+
+    return "\n\n".join(selected)
 
 
 def _extract_embedded_script_assets(script_texts: list[str]) -> tuple[list[str], list[str], list[str]]:
@@ -141,7 +253,7 @@ def _collect_local_css_and_scripts(
     html_path: str,
     html_text: str,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """安全读取同 batch 目录内 HTML 引用的本地 CSS（含 @import）与轻量 JS，供视觉规格提取。"""
+    """安全读取同 batch 目录内 HTML 引用的本地 CSS（含 @import）与 JS，供高保真视觉规格提取。"""
     from app.services.requirement_material_browser import _read_batch_resource
 
     scanner = _LocalAssetScanner(html_path)
@@ -160,7 +272,7 @@ def _collect_local_css_and_scripts(
     for ref in scanner.refs:
         if ref.kind == "style":
             css_queue.append(ref.path)
-        elif ref.kind == "script" and ref.path not in seen_js and len(seen_js) < 16:
+        elif ref.kind == "script" and ref.path not in seen_js and len(seen_js) < 20:
             seen_js.add(ref.path)
             try:
                 raw = _read_batch_resource(root, batch_id, ref.path, 512 * 1024)
@@ -199,7 +311,7 @@ def extract_html_visual_reference(
     workspace: str | Path,
     record: RequirementDocumentRecord,
 ) -> dict[str, str] | None:
-    """读取已落盘 HTML 原型及同包 CSS，输出有界 DOM 骨架、样式规范与色板提示；原文件缺失时安全返回 None。"""
+    """读取已落盘 HTML 原型及同包 CSS/JS，输出完整 DOM 骨架、样式表、视图渲染模板与色板提示；原文件缺失返回 None。"""
     if record.kind != "html":
         return None
     from app.services.requirement_material_browser import _document_path
@@ -225,9 +337,10 @@ def extract_html_visual_reference(
     html_without_scripts = _SCRIPT_TAG_RE.sub("", html_text)
     inline_css = [match.group(1) for match in _STYLE_TAG_RE.finditer(html_without_scripts) if match.group(1).strip()]
     inline_scripts = [match.group(2) for match in _SCRIPT_TAG_RE.finditer(html_text) if match.group(2).strip()]
-    embedded_css, embedded_html, visual_hints = _extract_embedded_script_assets([*inline_scripts, *local_js])
+    all_scripts = [*inline_scripts, *local_js]
+    embedded_css, embedded_html, visual_hints = _extract_embedded_script_assets(all_scripts)
 
-    # 1. 汇总 CSS（内联 <style> + 同包外链 css/*.css + 脚本内嵌 SHADOW_CSS），按预算截断。
+    # 1. 汇总完整 CSS（内联 <style> + 同包外链 css/*.css + 脚本内嵌 SHADOW_CSS）。
     css_sections: list[str] = []
     if inline_css:
         css_sections.append("\n".join(inline_css))
@@ -254,18 +367,23 @@ def extract_html_visual_reference(
     if len(html_output) > _MAX_HTML_CHARS:
         html_output = html_output[:_MAX_HTML_CHARS].rstrip() + "\n<!-- ...已按预算截断其余结构... -->"
 
-    # 3. 汇总脚本中的视觉色板/状态色常量提示。
+    # 3. 汇总 JS 视图渲染模板（动态生成的 KPI 卡片、时间轴表头、甘特条、抽屉、弹窗结构）。
+    render_output = _extract_js_render_templates(all_scripts).strip()
+
+    # 4. 汇总脚本中的视觉色板/状态色常量提示。
     hints_output = "\n".join(visual_hints).strip()
     if len(hints_output) > _MAX_HINTS_CHARS:
         hints_output = hints_output[:_MAX_HINTS_CHARS].rstrip()
 
-    if not html_output and not css_output and not hints_output:
+    if not html_output and not css_output and not render_output and not hints_output:
         return None
     excerpt: dict[str, str] = {}
     if html_output:
         excerpt["htmlStructure"] = html_output
     if css_output:
         excerpt["cssStyles"] = css_output
+    if render_output:
+        excerpt["renderTemplates"] = render_output
     if hints_output:
         excerpt["visualHints"] = hints_output
     return excerpt
@@ -276,7 +394,7 @@ def enrich_html_reference_results(
     thread_id: str,
     results: tuple[dict[str, Any], ...],
 ) -> tuple[dict[str, Any], ...]:
-    """为页面绑定的 HTML 参考材料补充真实 DOM 骨架与 CSS 样式摘录；文件缺失或非 HTML 原样保留。"""
+    """为页面绑定的 HTML 参考材料补充真实 DOM 骨架、完整 CSS 与视图渲染模板；文件缺失或非 HTML 原样保留。"""
     if not results or not any(item.get("kind") == "html" for item in results):
         return results
     from app.services.requirement_materials import read_requirement_material_manifest
@@ -297,4 +415,3 @@ def enrich_html_reference_results(
         else:
             enriched.append(item)
     return tuple(enriched)
-

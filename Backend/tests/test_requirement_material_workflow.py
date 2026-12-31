@@ -316,8 +316,13 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
             html_bytes = (
                 '<!DOCTYPE html><html><head><link rel="stylesheet" href="css/desk.css"></head>'
                 '<body><header class="topbar"><h1>排期评审台</h1></header>'
+                '<section class="kpis" id="kpis"></section>'
                 '<main class="gantt-stage"><div class="swimlane">研发组</div></main>'
-                '<script>const TEAM_COLOR = {"零售应用组":"#3B82F6"};</script></body></html>'
+                '<script>'
+                'const TEAM_COLOR = {"零售应用组":"#3B82F6"};\n'
+                'function renderKpis(items){ el("kpis").innerHTML = "<div class=\\"kpi\\"><b>6</b></div>"; }\n'
+                'function exportCSV(){ const rows = ["a,b"]; return rows.join("\\n"); }\n'
+                '</script></body></html>'
             ).encode("utf-8")
             (batch_dir / "index.html").write_bytes(html_bytes)
             (batch_dir / "css" / "desk.css").write_text(
@@ -339,6 +344,8 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
             self.assertIsNotNone(excerpt)
             self.assertIn('class="gantt-stage"', excerpt["htmlStructure"])
             self.assertIn("--brand:#2563EB", excerpt["cssStyles"])
+            self.assertIn("function renderKpis", excerpt["renderTemplates"])
+            self.assertNotIn("exportCSV", excerpt["renderTemplates"])
             self.assertIn("TEAM_COLOR", excerpt["visualHints"])
 
         model = MagicMock()
@@ -347,7 +354,7 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
         with patch("app.services.ui_design_generator.Settings.from_env", return_value=settings), \
              patch("app.services.ui_design_generator.create_chat_model", return_value=model), \
              patch("app.services.ui_design_generator.validate_page_code", return_value=(True, "")):
-            # 1. 有 HTML 参考材料：高保真视觉块置于 SKILL.md 前，包含真实 DOM/CSS，不强制退回 ProTable。
+            # 1. 有 HTML 参考材料：高保真视觉块置于 SKILL.md 前，包含真实 DOM/CSS/渲染模板并引导内嵌作用域 <style>。
             generate_page_react_code(
                 {"pageId": "schedule"}, "ScheduleDesk",
                 reference_material_results=({
@@ -362,6 +369,9 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
             self.assertIn("--- REFERENCE HTML/CSS VISUAL SOURCE", html_prompt)
             self.assertIn("--brand:#2563EB", html_prompt)
             self.assertIn('class="gantt-stage"', html_prompt)
+            self.assertIn("function renderKpis", html_prompt)
+            self.assertIn("DIRECT CSS & CLASSNAME PORTING FOR HTML PROTOTYPES", html_prompt)
+            self.assertIn("<style>{PROTOTYPE_CSS}</style>", html_prompt)
             self.assertIn("DO NOT FLATTEN CUSTOM LAYOUTS INTO ProTable", html_prompt)
             self.assertIn('data-preview-only="true"', html_prompt)
             self.assertNotIn("Default to ProTable when unsure", html_prompt)

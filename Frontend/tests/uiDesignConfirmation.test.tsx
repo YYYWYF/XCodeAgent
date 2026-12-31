@@ -58,15 +58,19 @@ async function withPanel(run: (context: {
   const createNode = document.createElement.bind(document)
   // 输入框自适应高度只需要固定尺寸宿主，不参与本次按钮和并发行为断言。
   document.createElement = ((tag: string) => Object.assign(createNode(tag), {
-    removeAttribute: () => {}, scrollHeight: 24, style: {}
+    removeAttribute: () => { }, scrollHeight: 24, style: {}
   })) as typeof document.createElement
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+  Object.assign(window, {
+    matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }),
     getComputedStyle: () => ({
-    getPropertyValue: (name: string) => name === 'box-sizing' ? 'border-box' : '0px'
-  }) })
+      getPropertyValue: (name: string) => name === 'box-sizing' ? 'border-box' : '0px'
+    })
+  })
   // 不访问真实工作区；声明 IPC 可用，避免组件启用无 IPC 的刷新定时器。
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
-    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  Object.assign(window, {
+    matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } }
+  })
   const submissions: WorkflowClarificationAnswers[] = []
   const transfers: string[] = []
   const selections: string[] = []
@@ -88,7 +92,8 @@ async function withPanel(run: (context: {
     const structuralInstruction = options.structuralInstruction || ''
     const workflow = {
       runId, threadId: 'design-thread',
-      summary: { phase, status,
+      summary: {
+        phase, status,
         clarification: includePages ? {
           mode: 'ui_design_confirmation',
           pages,
@@ -104,21 +109,25 @@ async function withPanel(run: (context: {
       }
     } as unknown as WorkflowRunPayload
     await act(async () => {
-      const panel = createElement(ReviewHost, { key: runId, workflow, disabled, showPreview: options.showPreview ?? false,
+      const panel = createElement(ReviewHost, {
+        key: runId, workflow, disabled, showPreview: options.showPreview ?? false,
         artifactView: options.artifactView, activePageId: options.activePageId,
         onActivePageChange: options.artifactView ? (pageId) => { selections.push(pageId) } : undefined,
         onSubmit: (_workflow, answers) => { submissions.push(answers) },
-        onTransferToProductAgent: (instruction) => { transfers.push(instruction) } })
-      const element = options.materials ? createElement(RequirementMaterialReferencesContext.Provider, { value: {
-        current: true, references: options.materials, pageBindings: options.pageBindings ?? [], savingPageId: options.savingPageId,
-        retry: () => {}, setBinding: () => {}, readImage: async () => 'data:image/png;base64,aW1hZ2U='
-      } }, panel) : panel
+        onTransferToProductAgent: (instruction) => { transfers.push(instruction) }
+      })
+      const element = options.materials ? createElement(RequirementMaterialReferencesContext.Provider, {
+        value: {
+          current: true, references: options.materials, pageBindings: options.pageBindings ?? [], savingPageId: options.savingPageId,
+          retry: () => { }, setBinding: () => { }, readImage: async () => 'data:image/png;base64,aW1hZ2U='
+        }
+      }, panel) : panel
       if (root) root.update(element)
       else root = create(element, {
         /** 为真实 TextArea 的 ref 提供测量和选区所需的最小宿主。 */
         createNodeMock: () => Object.assign(new HTMLElement(), {
           getAttribute: () => null, value: '', placeholder: '', style: {},
-          setSelectionRange: () => {}, focus: () => {}
+          setSelectionRange: () => { }, focus: () => { }
         })
       })
     })
@@ -136,11 +145,15 @@ function buttons(root: ReactTestRenderer, role: string) {
 
 test('中央 UI 与进入计划阶段共用原型设计内容，不渲染旧完成卡或工作流外壳', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
-    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  Object.assign(window, {
+    matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } }
+  })
   let root: ReactTestRenderer | undefined
-  const pages = [{ pageId: 'home', name: '应用首页', status: 'confirmed',
-    code: 'export default function Page() { return null }' }]
+  const pages = [{
+    pageId: 'home', name: '应用首页', status: 'confirmed',
+    code: 'export default function Page() { return null }'
+  }]
   const selections: string[] = []
   const submissions: WorkflowClarificationAnswers[] = []
   try {
@@ -150,16 +163,20 @@ test('中央 UI 与进入计划阶段共用原型设计内容，不渲染旧完�
       const workflow = {
         runId: 'artifact-content-run', threadId: 'artifact-content-thread', events: [],
         state: { ui_designs: { pages, confirmation_status: planningEntry ? 'confirmed' : 'pending_user_confirmation' } },
-        summary: { phase, status: 'requires_user_input', clarification: {
-          mode: planningEntry ? 'planning_stage_entry_confirmation' : 'ui_design_confirmation',
-          status: 'requires_user_input', ...(planningEntry ? {} : { pages })
-        } }
+        summary: {
+          phase, status: 'requires_user_input', clarification: {
+            mode: planningEntry ? 'planning_stage_entry_confirmation' : 'ui_design_confirmation',
+            status: 'requires_user_input', ...(planningEntry ? {} : { pages })
+          }
+        }
       } as unknown as WorkflowRunPayload
       await act(async () => {
-        const element = createElement(WorkbenchPhaseContext.Provider, { value: {
-          phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
-          agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
-        } }, createElement(WorkflowRunCard, {
+        const element = createElement(WorkbenchPhaseContext.Provider, {
+          value: {
+            phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
+            agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => { }, switchPhase: () => { }, canEdit: () => true
+          }
+        }, createElement(WorkflowRunCard, {
           workflow, interactionAvailability: 'active', uiDesignArtifactView: {}, uiDesignPreview: true,
           onUiDesignActivePageChange: (pageId) => { selections.push(pageId) },
           onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
@@ -196,15 +213,19 @@ test('中央 UI 与进入计划阶段共用原型设计内容，不渲染旧完�
       const workflow = {
         runId: 'entry-run', threadId: 'entry-thread', events: [],
         state: source === 'workflow' ? { ui_designs: { pages } } : {},
-        summary: { phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
-          mode: 'planning_stage_entry_confirmation', status: 'requires_user_input'
-        } }
+        summary: {
+          phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
+            mode: 'planning_stage_entry_confirmation', status: 'requires_user_input'
+          }
+        }
       } as unknown as WorkflowRunPayload
       await act(async () => {
-        root!.update(createElement(WorkbenchPhaseContext.Provider, { value: {
-          phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
-          agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
-        } }, createElement(WorkflowRunCard, {
+        root!.update(createElement(WorkbenchPhaseContext.Provider, {
+          value: {
+            phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
+            agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => { }, switchPhase: () => { }, canEdit: () => true
+          }
+        }, createElement(WorkflowRunCard, {
           workflow, interactionAvailability: 'active', uiDesignArtifactView: { pageId: 'home' }, uiDesignPreview: true,
           uiDesignSourcePages: source === 'workbench' ? pages : undefined,
           onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
@@ -224,24 +245,32 @@ test('中央 UI 与进入计划阶段共用原型设计内容，不渲染旧完�
 
 test('技术规划阶段回切设计仍展示完整清单和单页面板，但历史内容只读', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
-    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
-  const pages = [{ pageId: 'home', name: '应用首页', status: 'confirmed',
-    code: 'export default function Page() { return null }' }]
+  Object.assign(window, {
+    matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } }
+  })
+  const pages = [{
+    pageId: 'home', name: '应用首页', status: 'confirmed',
+    code: 'export default function Page() { return null }'
+  }]
   const submissions: WorkflowClarificationAnswers[] = []
   let root: ReactTestRenderer | undefined
   const workflow = {
     runId: 'technical-review', threadId: 'technical-thread', events: [],
     state: { ui_designs: { confirmation_status: 'confirmed', pages } },
-    summary: { phase: 'technical_planning', status: 'requires_user_input', clarification: {
-      mode: 'technical_plan_confirmation', status: 'requires_user_input'
-    } }
+    summary: {
+      phase: 'technical_planning', status: 'requires_user_input', clarification: {
+        mode: 'technical_plan_confirmation', status: 'requires_user_input'
+      }
+    }
   } as unknown as WorkflowRunPayload
   /** 模拟顶部手动切回设计，而后端仍停在技术规划确认门。 */
-  const view = (artifactView: { pageId?: string }) => createElement(WorkbenchPhaseContext.Provider, { value: {
-    phase: 'product', derivedPhase: 'planning', reachedPhase: 'planning', manualOverride: 'product', locked: false,
-    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
-  } as const }, createElement(WorkflowRunCard, {
+  const view = (artifactView: { pageId?: string }) => createElement(WorkbenchPhaseContext.Provider, {
+    value: {
+      phase: 'product', derivedPhase: 'planning', reachedPhase: 'planning', manualOverride: 'product', locked: false,
+      agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => { }, switchPhase: () => { }, canEdit: () => true
+    } as const
+  }, createElement(WorkflowRunCard, {
     workflow, interactionAvailability: 'active', uiDesignArtifactView: artifactView, uiDesignPreview: true,
     uiDesignSourcePages: pages, uiDesignReadOnly: true, disabled: true,
     onSubmitClarification: (_workflow, answers) => { submissions.push(answers) }
@@ -274,14 +303,16 @@ test('技术规划阶段回切设计仍展示完整清单和单页面板，但�
 
 test('已跳过页面沿原 AG-UI 门恢复，后端回到 UI 阶段后才重新编辑', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
-    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  Object.assign(window, {
+    matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } }
+  })
   const submissions: WorkflowClarificationAnswers[] = []
   let root: ReactTestRenderer | undefined
   const page = { pageId: 'orders', name: '订单列表', status: 'skipped' }
   const phaseContext = {
     phase: 'product', derivedPhase: 'product', reachedPhase: 'product', manualOverride: null, locked: false,
-    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
+    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => { }, switchPhase: () => { }, canEdit: () => true
   } as const
   /** 用同一原生门卡片驱动计划入口和恢复后的 UI 审阅帧。 */
   const view = (workflow: WorkflowRunPayload) => createElement(WorkbenchPhaseContext.Provider, { value: phaseContext },
@@ -292,9 +323,11 @@ test('已跳过页面沿原 AG-UI 门恢复，后端回到 UI 阶段后才重新
   const planning = {
     runId: 'restore-run', threadId: 'restore-thread', events: [],
     state: { ui_designs: { confirmation_status: 'confirmed', pages: [page] } },
-    summary: { phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
-      mode: 'planning_stage_entry_confirmation', status: 'requires_user_input'
-    } }
+    summary: {
+      phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
+        mode: 'planning_stage_entry_confirmation', status: 'requires_user_input'
+      }
+    }
   } as unknown as WorkflowRunPayload
   try {
     await act(async () => { root = create(view(planning)) })
@@ -313,9 +346,11 @@ test('已跳过页面沿原 AG-UI 门恢复，后端回到 UI 阶段后才重新
     const restored = {
       ...planning,
       state: { ui_designs: { confirmation_status: 'pending_user_confirmation', pages: [{ ...page, status: 'pending' }] } },
-      summary: { phase: 'ui_confirmation', status: 'requires_user_input', clarification: {
-        mode: 'ui_design_confirmation', status: 'requires_user_input', pages: [{ ...page, status: 'pending' }]
-      } }
+      summary: {
+        phase: 'ui_confirmation', status: 'requires_user_input', clarification: {
+          mode: 'ui_design_confirmation', status: 'requires_user_input', pages: [{ ...page, status: 'pending' }]
+        }
+      }
     } as unknown as WorkflowRunPayload
     await act(async () => { root!.update(view(restored)) })
     assert.equal(root!.root.findByType(UiDesignArtifactTable).props.readOnly, false)
@@ -330,7 +365,7 @@ test('产物设计清单不显示旧锚点或单页预览，浏览只调用选�
   await withPanel(async ({ root, render, submissions, selections }) => {
     const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }, { pageId: 'b', name: '页面乙', status: 'generating' }]
     // Ant Design Table 的可见性效果需要宿主类型；本用例不启用真实布局测量。
-    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class {} })
+    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class { } })
     await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: {}, showPreview: true })
     assert.deepEqual(selections, [], '清单挂载不能自动定位第一页或触发生成')
     const view = root().root
@@ -349,28 +384,34 @@ test('产物设计清单不显示旧锚点或单页预览，浏览只调用选�
 
 test('生成方式与参考下拉列出真实图片和 HTML，选择绑定不触发生成', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   const bindings: RequirementMaterialBinding[] = []
   let generated = 0
   const materials = [
-    { materialId: 'image-home', name: '首页截图.png', kind: 'image' as const,
-      relativePath: 'inputs/screenshots/home.png', mediaType: 'image/png', size: 1 },
-    { materialId: 'html-home', name: '首页原型.html', kind: 'html' as const,
-      relativePath: 'inputs/materials/home.html', mediaType: 'text/html', size: 1 }
+    {
+      materialId: 'image-home', name: '首页截图.png', kind: 'image' as const,
+      relativePath: 'inputs/screenshots/home.png', mediaType: 'image/png', size: 1
+    },
+    {
+      materialId: 'html-home', name: '首页原型.html', kind: 'html' as const,
+      relativePath: 'inputs/materials/home.html', mediaType: 'text/html', size: 1
+    }
   ]
   const view = (items = materials, key = 'with-materials') => createElement(DesignArtifactMaterialsContext.Provider, {
     value: { materials: items, loading: false }
-  }, createElement(RequirementMaterialReferencesContext.Provider, { value: {
-    current: true, references: [], pageBindings: [], retry: () => {},
-    setBinding: (binding) => { bindings.push(binding) }
-  } }, createElement(UiDesignArtifactTable, {
+  }, createElement(RequirementMaterialReferencesContext.Provider, {
+    value: {
+      current: true, references: [], pageBindings: [], retry: () => { },
+      setBinding: (binding) => { bindings.push(binding) }
+    }
+  }, createElement(UiDesignArtifactTable, {
     key,
     pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
     templates: [], templateDraftIds: {}, activePageId: '', actingPageIds: [], generationSlotsFull: false,
     savingScreenshotBinding: false, stoppingPageIds: [],
-    onView: () => {}, onSelectTemplate: () => {}, onGenerateTemplate: () => { generated += 1 },
-    onRegenerate: () => { generated += 1 }, onStop: () => {}
+    onView: () => { }, onSelectTemplate: () => { }, onGenerateTemplate: () => { generated += 1 },
+    onRegenerate: () => { generated += 1 }, onStop: () => { }
   })))
   try {
     await act(async () => { root = create(view()) })
@@ -418,7 +459,7 @@ test('生成方式与参考下拉列出真实图片和 HTML，选择绑定不触
 
 test('新增 UI 截图在点击生成时先保存识别结果再提交本页生成', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   const calls: string[] = []
   const materialId = 'b'.repeat(64)
@@ -435,19 +476,21 @@ test('新增 UI 截图在点击生成时先保存识别结果再提交本页生�
     /** 用真实表格串起新增截图保存、材料刷新和本页生成回调。 */
     const view = () => createElement(DesignArtifactMaterialsContext.Provider, {
       value: { materials: [], loading: false, refresh: () => { calls.push('refresh') } }
-    }, createElement(RequirementMaterialReferencesContext.Provider, { value: {
-      current: true, references: [], pageBindings: [], retry: () => {}, setBinding: () => {},
-      addImage: async (file: File, pageId: string) => {
-        calls.push(`save:${file.name}:${pageId}`)
-        await uploadGate
-        return { references: [reference], pageBindings }
+    }, createElement(RequirementMaterialReferencesContext.Provider, {
+      value: {
+        current: true, references: [], pageBindings: [], retry: () => { }, setBinding: () => { },
+        addImage: async (file: File, pageId: string) => {
+          calls.push(`save:${file.name}:${pageId}`)
+          await uploadGate
+          return { references: [reference], pageBindings }
+        }
       }
-    } }, createElement(UiDesignArtifactTable, {
+    }, createElement(UiDesignArtifactTable, {
       pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
       templates: [], templateDraftIds: {}, activePageId: '', actingPageIds: [], generationSlotsFull: false,
       savingScreenshotBinding: false, stoppingPageIds: [],
-      onView: () => {}, onSelectTemplate: () => {}, onGenerateTemplate: () => {},
-      onRegenerate: (pageId) => { calls.push(`generate:${pageId}`) }, onStop: () => {}
+      onView: () => { }, onSelectTemplate: () => { }, onGenerateTemplate: () => { },
+      onRegenerate: (pageId) => { calls.push(`generate:${pageId}`) }, onStop: () => { }
     })))
     await act(async () => { root = create(view()) })
     await act(async () => { root!.root.findAllByType(Select)[0].props.onChange('reference') })
@@ -484,25 +527,27 @@ test('新增 UI 截图在点击生成时先保存识别结果再提交本页生�
 
 test('默认模式清除旧参考绑定，只显示短横线并直接生成', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   const calls: string[] = []
   let pageBindings: RequirementMaterialBinding[] = [{
     pageId: 'page-a', mode: 'images', materialIds: ['image-a'], primaryMaterialId: 'image-a'
   }]
   /** 用共享绑定的真实更新驱动重新渲染，核对清除后才允许默认生成。 */
-  const view = () => createElement(RequirementMaterialReferencesContext.Provider, { value: {
-    current: true, references: [], pageBindings, retry: () => {},
-    setBinding: (binding) => {
-      calls.push('clear')
-      pageBindings = [binding]
+  const view = () => createElement(RequirementMaterialReferencesContext.Provider, {
+    value: {
+      current: true, references: [], pageBindings, retry: () => { },
+      setBinding: (binding) => {
+        calls.push('clear')
+        pageBindings = [binding]
+      }
     }
-  } }, createElement(UiDesignArtifactTable, {
+  }, createElement(UiDesignArtifactTable, {
     pages: [{ pageId: 'page-a', name: '页面甲', status: 'pending' }],
     templates: [], templateDraftIds: {}, activePageId: '', actingPageIds: [], generationSlotsFull: false,
     savingScreenshotBinding: false, stoppingPageIds: [],
-    onView: () => {}, onSelectTemplate: () => {}, onGenerateTemplate: () => {},
-    onRegenerate: () => { calls.push('generate') }, onStop: () => {}
+    onView: () => { }, onSelectTemplate: () => { }, onGenerateTemplate: () => { },
+    onRegenerate: () => { calls.push('generate') }, onStop: () => { }
   }))
   try {
     await act(async () => { root = create(view()) })
@@ -526,7 +571,7 @@ test('默认模式清除旧参考绑定，只显示短横线并直接生成', as
 
 test('模板选择只更新草稿，操作列生成才提交所选模板', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   let drafts: Record<string, string> = {}
   const selections: string[] = []
@@ -537,9 +582,9 @@ test('模板选择只更新草稿，操作列生成才提交所选模板', async
     templates: [{ manifest: { id: 'layout-a', name: '通用列表' } }],
     templateDraftIds: drafts, activePageId: '', actingPageIds: [], generationSlotsFull: false,
     savingScreenshotBinding: false, stoppingPageIds: [],
-    onView: () => {}, onSelectTemplate: (pageId) => { selections.push(pageId) },
+    onView: () => { }, onSelectTemplate: (pageId) => { selections.push(pageId) },
     onGenerateTemplate: (pageId, templateId) => { generated.push({ pageId, templateId }) },
-    onRegenerate: () => {}, onStop: () => {}
+    onRegenerate: () => { }, onStop: () => { }
   })
   try {
     await act(async () => { root = create(view()) })
@@ -611,7 +656,7 @@ test('单页空态未选模板时生成按钮可直接按默认方式生成', as
 
 test('设计清单未提交的模板草稿切换至单页后自动失效，已生效的模板在清单与单页保持一致', async () => {
   await withPanel(async ({ root, render, submissions }) => {
-    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class {} })
+    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class { } })
     const pendingPages = [{ pageId: 'greeting', name: '问候展示页', status: 'pending' }]
     // 1. 先在设计清单切到模板模式并挑选模板，但不点击生成。
     await render(pendingPages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: {} })
@@ -662,14 +707,16 @@ test('失效单页展示明确空态而不退回第一页，非嵌入消费者�
 
 test('单页设计稿可从标题栏放大和缩小，预览不提交任何动作', async () => {
   await withPanel(async ({ root, render, submissions }) => {
-    const pages = [{ pageId: 'a', name: '页面甲', status: 'confirmed',
-      code: 'export default function Page() { return null }' }]
+    const pages = [{
+      pageId: 'a', name: '页面甲', status: 'confirmed',
+      code: 'export default function Page() { return null }'
+    }]
     await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { artifactView: { pageId: 'a' } })
     const heading = root().root.find((node) => node.type === 'header' &&
       String(node.props.className).includes('ui-design-artifact-heading'))
     assert.deepEqual(heading.findAllByType(Button).map((button) => button.props.children)
       .filter((label) => ['换一换', '放大'].includes(String(label))), ['换一换', '放大'],
-    '换一换位于放大左侧，卡片内不再重复操作')
+      '换一换位于放大左侧，卡片内不再重复操作')
     assert.equal(root().root.findAllByType(Button).filter((button) => button.props.children === '换一换').length, 1)
     const regenerateBtn = heading.findAllByType(Button).find((button) => button.props.children === '换一换')!
     const expand = root().root.findAllByType(Button).find((button) => button.props.children === '放大')
@@ -698,8 +745,10 @@ test('单页设计稿可从标题栏放大和缩小，预览不提交任何动�
 test('真实确认卡使用当前多图合同，保存参考期间不生成或确认', async () => {
   await withPanel(async ({ root, render, submissions }) => {
     const pages = [{ pageId: 'a', name: '页面甲', status: 'pending' }]
-    const materials: RequirementMaterialReference[] = [{ imageIndex: 0, kind: 'image', materialId: 'image-a', name: '页面甲.png',
-      pageName: '页面甲', observations: '查询与列表', visualNotes: '上方筛选下方表格' }]
+    const materials: RequirementMaterialReference[] = [{
+      imageIndex: 0, kind: 'image', materialId: 'image-a', name: '页面甲.png',
+      pageName: '页面甲', observations: '查询与列表', visualNotes: '上方筛选下方表格'
+    }]
     const pageBindings: RequirementMaterialBinding[] = [{ pageId: 'a', mode: 'images', materialIds: ['image-a'], primaryMaterialId: 'image-a' }]
     await render(pages, 'requires_user_input', false, true, 'ui_confirmation', { materials, pageBindings })
     assert.match(JSON.stringify(root().toJSON()), /设计参考/)
@@ -771,7 +820,7 @@ test('排队、生成及停止未完成时禁止下一步，停止完成后可�
 
 test('设计清单表格固定右侧操作列并收紧最小宽度，抽屉展开时操作列无需横向拖动即可见', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   try {
     await act(async () => {
@@ -784,11 +833,11 @@ test('设计清单表格固定右侧操作列并收紧最小宽度，抽屉展�
           generationSlotsFull={false}
           savingScreenshotBinding={false}
           stoppingPageIds={[]}
-          onView={() => {}}
-          onSelectTemplate={() => {}}
-          onGenerateTemplate={() => {}}
-          onRegenerate={() => {}}
-          onStop={() => {}}
+          onView={() => { }}
+          onSelectTemplate={() => { }}
+          onGenerateTemplate={() => { }}
+          onRegenerate={() => { }}
+          onStop={() => { }}
         />
       )
     })
@@ -893,10 +942,12 @@ test('连续提交三个页面，后两页在首个入队回执后提交，第�
     await render(active, 'running')
     await render(active)
     assert.equal(submissions.length, 2, '首个入队 Run 完成后不等待其页面生成结束，就提交后两页')
-    assert.deepEqual(submissions[1].ui_design_action, { action: 'multi', actions: [
-      { pageId: 'b', action: 'regenerate', templateId: undefined },
-      { pageId: 'c', action: 'regenerate', templateId: undefined }
-    ] })
+    assert.deepEqual(submissions[1].ui_design_action, {
+      action: 'multi', actions: [
+        { pageId: 'b', action: 'regenerate', templateId: undefined },
+        { pageId: 'c', action: 'regenerate', templateId: undefined }
+      ]
+    })
     const generating = pages.map((page, index) => index < 3 ? { ...page, status: 'generating' } : page)
     await render(generating, 'running')
     await render(generating)
@@ -908,7 +959,7 @@ test('连续提交三个页面，后两页在首个入队回执后提交，第�
 
 test('默认截图匹配与绑定读取期间展示顶部状态条和单元格加载态，并锁定生成方式与生成按钮', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   try {
     const { Select } = await import('antd')
@@ -936,16 +987,16 @@ test('默认截图匹配与绑定读取期间展示顶部状态条和单元格�
           savingScreenshotBinding={false}
           matchingDefaultScreenshots={true}
           stoppingPageIds={[]}
-          onView={() => {}}
-          onSelectTemplate={() => {}}
-          onGenerateTemplate={() => {}}
-          onRegenerate={() => {}}
-          onStop={() => {}}
+          onView={() => { }}
+          onSelectTemplate={() => { }}
+          onGenerateTemplate={() => { }}
+          onRegenerate={() => { }}
+          onStop={() => { }}
         />
       )
     })
     const html = JSON.stringify(root!.toJSON())
-    assert.match(html, /正在匹配默认截图…/, '匹配期间单元格展示明确加载文案而非空白短横线')
+    assert.match(html, /正在匹配默认需求材料…/, '匹配期间单元格展示明确加载文案而非空白短横线')
     const modeSelect = root!.root.findByType(Select)
     assert.equal(modeSelect.props.disabled, true, '匹配期间禁用生成方式下拉框防止抢点覆盖')
     const generateBtn = root!.root.findAllByType(Button).find((button) => button.props.children === '生成')!
@@ -1044,7 +1095,7 @@ test('结构性变更到达时若发送锁尚未释放，不提前消耗去重�
 
 test('已生成页面支持重新配置、取消还原绑定与草稿，以及确认重新生成', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   let pageBindings: RequirementMaterialBinding[] = [{
     pageId: 'page-a', mode: 'images', materialIds: ['img-1'], primaryMaterialId: 'img-1'
@@ -1067,7 +1118,7 @@ test('已生成页面支持重新配置、取消还原绑定与草稿，以及�
     value: { materials, loading: false }
   }, createElement(RequirementMaterialReferencesContext.Provider, {
     value: {
-      current: true, references: [], pageBindings, retry: () => {},
+      current: true, references: [], pageBindings, retry: () => { },
       setBinding: (binding) => {
         bindingCalls.push(binding)
         pageBindings = [binding]
@@ -1078,16 +1129,16 @@ test('已生成页面支持重新配置、取消还原绑定与草稿，以及�
     templates: [{ manifest: { id: 'layout-a', name: '通用列表' } }],
     templateDraftIds, activePageId: '', actingPageIds: [], generationSlotsFull: false,
     savingScreenshotBinding: false, stoppingPageIds: [],
-    onView: () => {}, onSelectTemplate: () => {},
+    onView: () => { }, onSelectTemplate: () => { },
     onGenerateTemplate: (pageId, templateId) => { generatedTemplates.push({ pageId, templateId }) },
-    onRegenerate: () => {},
+    onRegenerate: () => { },
     onCancelReconfigure: (pageId) => {
       cancelledIds.push(pageId)
       const next = { ...templateDraftIds }
       delete next[pageId]
       templateDraftIds = next
     },
-    onStop: () => {}
+    onStop: () => { }
   })))
   try {
     await act(async () => { root = create(view()) })
@@ -1139,7 +1190,7 @@ test('已生成页面支持重新配置、取消还原绑定与草稿，以及�
 
 test('设计阶段清单支持单页跳过与恢复，单页跳过态也提供恢复入口', async () => {
   await withPanel(async ({ root, render, submissions }) => {
-    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class {} })
+    Object.defineProperty(globalThis, 'Element', { configurable: true, value: class { } })
     // 1. 待生成页在设计清单显示「生成」与「跳过」，点击「跳过」提交单页 skip_ui_design。
     await render([{ pageId: 'a', name: '页面甲', status: 'pending' }], 'requires_user_input', false, true, 'ui_confirmation', {
       artifactView: {}, showPreview: true
@@ -1182,8 +1233,10 @@ test('设计阶段清单支持单页跳过与恢复，单页跳过态也提供�
 
 test('进入计划阶段技术配置或后续节点后回切设计，设计清单与单页仍展示只读设计稿而非技术规划提示', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
-    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } } })
+  Object.assign(window, {
+    matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }),
+    devAgentStudio: { workspace: { readUiDesigns: async () => ({}) } }
+  })
   const pages = [
     { pageId: 'board', name: '月度排期总表页', status: 'confirmed', code: 'export default function Board() { return null }' },
     { pageId: 'calc', name: '排期影响试算弹窗', status: 'confirmed', code: 'export default function Calc() { return null }' },
@@ -1197,10 +1250,12 @@ test('进入计划阶段技术配置或后续节点后回切设计，设计清�
     workflow: WorkflowRunPayload,
     artifactView: { pageId?: string },
     workflowCardResult?: 'confirmed'
-  ) => createElement(WorkbenchPhaseContext.Provider, { value: {
-    phase: 'product', derivedPhase: 'planning', reachedPhase: 'planning', manualOverride: 'product', locked: false,
-    agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => {}, switchPhase: () => {}, canEdit: () => true
-  } as const }, createElement(WorkflowRunCard, {
+  ) => createElement(WorkbenchPhaseContext.Provider, {
+    value: {
+      phase: 'product', derivedPhase: 'planning', reachedPhase: 'planning', manualOverride: 'product', locked: false,
+      agent: WORKBENCH_PHASE_AGENTS.product, recordReachedPhase: () => { }, switchPhase: () => { }, canEdit: () => true
+    } as const
+  }, createElement(WorkflowRunCard, {
     workflow, interactionAvailability: 'active', workflowCardResult,
     uiDesignArtifactView: artifactView, uiDesignPreview: true,
     uiDesignSourcePages: pages, uiDesignReadOnly: true, disabled: true,
@@ -1210,9 +1265,11 @@ test('进入计划阶段技术配置或后续节点后回切设计，设计清�
   const techStepWorkflow = {
     runId: 'tech-step-1', threadId: 'tech-step-thread', events: [],
     state: { ui_designs: { confirmation_status: 'confirmed', pages } },
-    summary: { phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
-      mode: 'planning_stage_entry_confirmation', status: 'requires_user_input', technicalPlanningStep: 1
-    } }
+    summary: {
+      phase: 'planning_stage_entry', status: 'requires_user_input', clarification: {
+        mode: 'planning_stage_entry_confirmation', status: 'requires_user_input', technicalPlanningStep: 1
+      }
+    }
   } as unknown as WorkflowRunPayload
   try {
     // 1. 技术配置步骤 1 回看设计清单：必须渲染只读五列表格，不能被「请在技术规划中确认当前步骤」拦截。
@@ -1252,9 +1309,11 @@ test('进入计划阶段技术配置或后续节点后回切设计，设计清�
     const confirmedTech = {
       runId: 'tech-confirmed', threadId: 'tech-step-thread', events: [],
       state: { ui_designs: { confirmation_status: 'confirmed', pages } },
-      summary: { phase: 'technical_planning', status: 'completed', clarification: {
-        mode: 'technical_plan_confirmation', status: 'completed'
-      } }
+      summary: {
+        phase: 'technical_planning', status: 'completed', clarification: {
+          mode: 'technical_plan_confirmation', status: 'completed'
+        }
+      }
     } as unknown as WorkflowRunPayload
     await act(async () => { root!.update(renderHistoryView(confirmedTech, {}, 'confirmed')) })
     assert.match(JSON.stringify(root!.toJSON()), /设计稿清单/)
@@ -1262,9 +1321,11 @@ test('进入计划阶段技术配置或后续节点后回切设计，设计清�
     const failedTech = {
       runId: 'tech-failed', threadId: 'tech-step-thread', events: [],
       state: { ui_designs: { confirmation_status: 'confirmed', pages } },
-      summary: { phase: 'technical_planning', status: 'requires_user_input', clarification: {
-        mode: 'technical_plan_generation_error', status: 'requires_user_input'
-      } }
+      summary: {
+        phase: 'technical_planning', status: 'requires_user_input', clarification: {
+          mode: 'technical_plan_generation_error', status: 'requires_user_input'
+        }
+      }
     } as unknown as WorkflowRunPayload
     await act(async () => { root!.update(renderHistoryView(failedTech, {})) })
     assert.match(JSON.stringify(root!.toJSON()), /设计稿清单/)
@@ -1277,7 +1338,7 @@ test('进入计划阶段技术配置或后续节点后回切设计，设计清�
 
 test('单页生成实时进度卡默认收起模型尾流，点击展开后展示思考与代码输出，并支持 AG-UI watch 消费', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   const progress: UiDesignLiveProgress = {
     stage: 'repairing',
@@ -1359,7 +1420,7 @@ test('单页生成实时进度卡默认收起模型尾流，点击展开后展�
 
 test('同版本修订或产品规划过期时放开重新配置入口，仅历史迭代未变更旧页保持禁用', async () => {
   const restore = installRendererDom()
-  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }) })
+  Object.assign(window, { matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }) })
   let root: ReactTestRenderer | undefined
   const pages = [
     { pageId: 'current', name: '本轮修订页', status: 'confirmed', code: 'export default () => null', change_status: 'unchanged' as const },
@@ -1375,11 +1436,11 @@ test('同版本修订或产品规划过期时放开重新配置入口，仅历�
     stoppingPageIds: [],
     iterationOrigins: { legacy: { designedIn: 'v1.0' } },
     productPlanStale,
-    onView: () => {},
-    onSelectTemplate: () => {},
-    onGenerateTemplate: () => {},
-    onRegenerate: () => {},
-    onStop: () => {}
+    onView: () => { },
+    onSelectTemplate: () => { },
+    onGenerateTemplate: () => { },
+    onRegenerate: () => { },
+    onStop: () => { }
   })
   try {
     await act(async () => { root = create(renderTable(false)) })
@@ -1407,7 +1468,7 @@ test('设计稿报错卡片默认展示卡通提示并收起报错代码，支�
     return undefined as unknown as ReturnType<typeof message.success>
   }) as typeof message.success
   Object.assign(window, {
-    matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    matchMedia: () => ({ matches: false, addListener() { }, removeListener() { } }),
     devAgentStudio: {
       clipboard: {
         writeText: async (text: string) => { copiedTexts.push(text) }

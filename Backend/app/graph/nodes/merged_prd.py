@@ -26,18 +26,39 @@ from app.workspace.prd_documents import (
 from app.workspace.spec_documents import workflow_artifact_root
 from app.workspace.legacy_planning import legacy_product
 
-_VOLATILE_CONFIG_KEYS = frozenset({
-    "branches",
-    "configRevision",
-    "lastOpenedAt",
-    "planningThreadId",
-    "updatedAt",
+# 白名单限定只有真正影响需求与规划结果的应用能力配置参与重试指纹；
+# 彻底隔离前端桌面运行时随手回写到 application.json 的视图镜像字段（id、name、workspaceRoot、
+# source、legacyTheme、legacyLayout、enableTabs、pages、defaultPage、hasDynamicRoutes、
+# branches、lastOpenedAt、planningThreadId、configRevision 等），避免新应用首次自动重试时误报配置变化。
+_CAPABILITY_CONFIG_KEYS = frozenset({
+    "schemaVersion",
+    "appName",
+    "appIcon",
+    "senario",
+    "repoUrl",
+    "branchName",
+    "terminal",
+    "engineering",
+    "layout",
+    "theme",
+    "datasource",
+    "database",
+    "runiu",
+    "env",
+    "environment",
+    "menus",
+    "apis",
+    "auth",
+    "authorization",
+    "track",
+    "apiTrack",
+    "managedDatabase",
 })
 
 
 def _config_fingerprint_payload(config: dict) -> dict:
-    """剔除打开时间、分支生命周期镜像与版本号等易变元数据，只保留真实应用能力配置参与重试指纹。"""
-    return {key: value for key, value in config.items() if key not in _VOLATILE_CONFIG_KEYS}
+    """只保留真实应用能力配置参与重试指纹，忽略前端运行时镜像与生命周期易变元数据。"""
+    return {key: value for key, value in config.items() if key in _CAPABILITY_CONFIG_KEYS}
 
 
 def generate_document(state: dict) -> dict:

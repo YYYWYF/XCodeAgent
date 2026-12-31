@@ -128,7 +128,7 @@ export default function UiDesignArtifactTable({
   const syncingReferences = Boolean(!readOnly && (matchingDefaultScreenshots || materialController?.loading))
   const busy = savingScreenshotBinding || syncingReferences || Boolean(materialController?.savingPageId || uploadingPageId)
   const referenceMaterials = [...new Map([...materials.filter((material) => material.kind === 'image' || material.kind === 'html'),
-    ...(materialController?.references || [])].map((material) => [material.materialId, material])).values()]
+  ...(materialController?.references || [])].map((material) => [material.materialId, material])).values()]
   const sourceReferences = [...referenceMaterials, ...(references || [])]
 
   useEffect(() => {
@@ -270,8 +270,10 @@ export default function UiDesignArtifactTable({
     setFileDrafts((current) => { const next = { ...current }; delete next[pageId]; return next })
     setReferenceDrafts((current) => ({ ...current, [pageId]: materialId }))
     setErrors((current) => ({ ...current, [pageId]: '' }))
-    materialController.setBinding({ pageId, mode: material.kind === 'html' ? 'materials' : 'images', materialIds: [materialId],
-      ...(material.kind === 'image' ? { primaryMaterialId: materialId } : {}) })
+    materialController.setBinding({
+      pageId, mode: material.kind === 'html' ? 'materials' : 'images', materialIds: [materialId],
+      ...(material.kind === 'image' ? { primaryMaterialId: materialId } : {})
+    })
   }
 
   /** 文件选择只保留本页内存草稿；取消不改变已有绑定，非法图片不替换有效草稿。 */
@@ -306,8 +308,10 @@ export default function UiDesignArtifactTable({
       refresh?.()
       onRegenerate(pageId)
     } catch (reason: unknown) {
-      if (mounted.current) setErrors((current) => ({ ...current,
-        [pageId]: reason instanceof Error ? reason.message : '截图处理失败，旧稿和待上传截图已保留，请重试。' }))
+      if (mounted.current) setErrors((current) => ({
+        ...current,
+        [pageId]: reason instanceof Error ? reason.message : '截图处理失败，旧稿和待上传截图已保留，请重试。'
+      }))
     } finally {
       uploadPending.current = false
       if (mounted.current) setUploadingPageId(undefined)
@@ -382,10 +386,10 @@ export default function UiDesignArtifactTable({
     const generateTitle = syncingReferences
       ? matchingDefaultScreenshots ? '正在分析上传截图与页面的匹配关系，请稍候…' : '正在读取页面参考绑定，请稍候…'
       : !isActionable(page) ? '旧页面（需求未变更），无需重新生成'
-      : templateMissing ? '请先选择模板'
-      : referenceMissing ? '请先保存本页参考材料或添加 UI 截图'
-      : defaultMissing ? '请先确认本页已清除参考材料绑定'
-      : undefined
+        : templateMissing ? '请先选择模板'
+          : referenceMissing ? '请先保存本页参考材料或添加 UI 截图'
+            : defaultMissing ? '请先确认本页已清除参考材料绑定'
+              : undefined
     return (
       <div className={cx('ui-design-artifact-actions')}>
         {generationSlotsFull ? (
@@ -537,7 +541,7 @@ export default function UiDesignArtifactTable({
           {syncingReferences && !page.code && !page.template_id ? (
             <span role="status" className={cx('ui-design-artifact-matching-hint')}>
               <LoadingOutlined spin />
-              {matchingDefaultScreenshots ? '正在匹配默认截图…' : '正在读取参考材料…'}
+              {matchingDefaultScreenshots ? '正在匹配默认需求材料…' : '正在读取参考材料…'}
             </span>
           ) : mode === 'default' ? <div className={cx('ui-design-artifact-reference-editor', 'ui-design-artifact-default-basis')}>
             <Text className={cx('ui-design-artifact-source-text')}>-</Text>
@@ -576,8 +580,8 @@ export default function UiDesignArtifactTable({
             {errors[pageId] || materialController?.error ?
               <span role="alert" className={cx('ui-design-artifact-reference-error')}>{errors[pageId] || materialController?.error}</span> : null}
           </div> : <Button className={cx('ui-design-artifact-template-select')} icon={<LayoutOutlined />}
-              disabled={disabled || busy || generating || templates.length === 0 || !isActionable(page)}
-              onClick={() => onSelectTemplate(pageId)}>{templateName || '选模板'}</Button>}
+            disabled={disabled || busy || generating || templates.length === 0 || !isActionable(page)}
+            onClick={() => onSelectTemplate(pageId)}>{templateName || '选模板'}</Button>}
           {mode !== 'default' && !disabled && !syncingReferences && pageId ? <UiDesignScreenshotReferenceBadge pageId={pageId} /> : null}
         </div>
       }

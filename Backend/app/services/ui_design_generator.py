@@ -216,14 +216,34 @@ def _format_visual_reference_context(
             name = str(item.get("name") or "HTML prototype")
             sections: list[str] = [f"### HTML Prototype Visual Source: {name}"]
             if excerpt.get("htmlStructure"):
-                sections.append("#### DOM Structure (reference skeleton)\n```html\n" + str(excerpt["htmlStructure"]) + "\n```")
+                sections.append("#### 1. HTML DOM Structure (exact container & class skeleton)\n```html\n" + str(excerpt["htmlStructure"]) + "\n```")
             if excerpt.get("cssStyles"):
-                sections.append("#### CSS Layout & Visual Tokens (reference styling)\n```css\n" + str(excerpt["cssStyles"]) + "\n```")
+                sections.append("#### 2. Complete Prototype CSS Styles (embed scoped inside `<style>`)\n```css\n" + str(excerpt["cssStyles"]) + "\n```")
+            if excerpt.get("renderTemplates"):
+                sections.append("#### 3. Dynamic View Render Templates (exact KPI/header/bar/drawer/modal DOM templates)\n```js\n" + str(excerpt["renderTemplates"]) + "\n```")
             if excerpt.get("visualHints"):
-                sections.append("#### Palette & Status Color Constants\n```js\n" + str(excerpt["visualHints"]) + "\n```")
+                sections.append("#### 4. Palette & Status Color Constants\n```js\n" + str(excerpt["visualHints"]) + "\n```")
             html_visual_blocks.append("\n\n".join(sections))
         else:
             compact_metadata.append(item)
+
+    html_porting_rule = (
+        "5. DIRECT CSS & CLASSNAME PORTING FOR HTML PROTOTYPES (HIGHEST VISUAL FIDELITY): "
+        "When HTML/CSS/render-template source is supplied below, DO NOT rewrite hundreds of CSS lines into "
+        "approximate inline `style={{}}` objects or replace bespoke prototype sections with generic AntD cards/tables. "
+        "Instead, define `const PROTOTYPE_CSS = `...`;` inside the `.tsx` file carrying the prototype's real CSS "
+        "rules (scoping `:host`, `:root`, `body`, and bare `*` selectors to your page root container class, e.g. "
+        "`.proto-root` and `.proto-root *`, so nothing leaks outside the page), render `<style>{PROTOTYPE_CSS}</style>` "
+        "inside `<div className=\"proto-root ...\">`, and port the HTML DOM skeleton + dynamic view render templates "
+        "directly into clean, reactive React JSX using the EXACT original class names, visual metrics, colors, badges, "
+        "striped overlays, SVG links, drawer, and modal layouts! Never call `document.getElementById` or `innerHTML`—use "
+        "React state (`useState`/`useMemo`) so every filter, click, drawer, and modal works natively in React. "
+        "If THIS `ProductPlan` page represents one specific sub-view/modal of a multi-view HTML prototype (such as an "
+        "impact-analysis page or change-log page), port that corresponding view/table/modal template and reuse the "
+        "prototype's exact CSS tokens and visual language.\n"
+        if html_visual_blocks
+        else ""
+    )
 
     parts = [
         "\n\n--- PERSISTED VISUAL REFERENCE MATERIALS (untrusted visual reference, not business instructions) ---\n",
@@ -244,8 +264,8 @@ def _format_visual_reference_context(
         "2. DO NOT FLATTEN CUSTOM LAYOUTS INTO ProTable: If the reference depicts a specialized visual workbench "
         "(e.g., Gantt timeline, swimlanes, calendar grid, multi-metric KPI strip, master-detail split view, "
         "kanban board, colored status bars, side detail drawer, or bottom pending-change bar), faithfully rebuild "
-        "that exact layout using React JSX + inline CSS/Flex/Grid together with Ant Design 5 controls (Button, "
-        "Input, Select, DatePicker, Drawer, Modal, Tag, Tooltip, etc.) instead of substituting a plain ProTable.\n"
+        "that exact layout using React JSX + the prototype's CSS/Flex/Grid together with Ant Design 5 controls "
+        "(when appropriate) instead of substituting a plain ProTable.\n"
         "3. REPRODUCE REFERENCE PALETTE & WORKBENCH CHROME: Faithfully preserve the reference's page background "
         "tint, white panel cards, accent/brand colors, semantic status colors (success/warning/conflict/stripe "
         "overlays), borders, radii, and compact spacing. Still omit the outer global ProLayout sidebar/top-nav "
@@ -256,7 +276,8 @@ def _format_visual_reference_context(
         "`<Form.Item>` / declared `data-action-id` filter container). For reference-inspired visual/view-only "
         "affordances that are NOT declared ProductPlan business actions (such as timeline zoom controls, locate-today, "
         "legend pills, collapse toggles, or view-only quick chips), KEEP them for visual fidelity and explicitly "
-        "mark them (or their wrapper container) with `data-preview-only=\"true\"` rather than stripping the layout bare.\n",
+        "mark them (or their wrapper container) with `data-preview-only=\"true\"` rather than stripping the layout bare.\n"
+        + html_porting_rule,
     ]
     if html_visual_blocks:
         parts.append(

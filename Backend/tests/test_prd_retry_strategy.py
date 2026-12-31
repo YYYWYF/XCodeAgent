@@ -265,21 +265,36 @@ class PrdRetryStrategyTest(TestCase):
         self.model.invoke.assert_called_once()
 
     def test_volatile_application_metadata_does_not_invalidate_retry_draft(self):
-        """仅 lastOpenedAt / configRevision / branches 镜像更新时不应误判为配置变化。"""
+        """前端首次打开应用回写桌面运行时镜像字段（id/workspaceRoot/pages/branches 等）时不应误判为配置变化。"""
         from langchain_core.messages import AIMessage
         from app.agents.main.prd_retry import section_range
 
         self.fail_page()
         config = self.root / "application.json"
         raw_cfg = json.loads(config.read_text(encoding="utf-8"))
-        raw_cfg["lastOpenedAt"] = 1798160399999
-        raw_cfg["configRevision"] = 2
-        raw_cfg["branches"] = [{"name": "v1_0", "createdAt": 1798160399999}]
+        raw_cfg.update({
+            "id": "1798697048203-8ki03o",
+            "name": "研发需求排期评审",
+            "workspaceRoot": str(self.root.parent),
+            "projectParentPath": "",
+            "projectDirectoryName": "123102",
+            "source": "new",
+            "legacyTheme": "custom",
+            "legacyLayout": "side-nav",
+            "enableTabs": False,
+            "pages": ["默认页面"],
+            "defaultPage": "默认页面",
+            "hasDynamicRoutes": False,
+            "lastOpenedAt": 1798160399999,
+            "planningThreadId": "thread-1",
+            "configRevision": 2,
+            "branches": [{"name": "v1_0", "createdAt": 1798160399999}],
+        })
         config.write_text(json.dumps(raw_cfg, ensure_ascii=False), encoding="utf-8")
         a, b = section_range(MARKDOWN, "页面规划")
         self.model.invoke.return_value = AIMessage(content=MARKDOWN[a:b].strip())
         self.assertFalse(self.retry()["requirements_confirmed"])
-        # 首次自动重建传输中断，更新元数据后只重试一次。
+        # 首次自动重建传输中断，更新桌面镜像元数据后只重试一次，不再误报“需求、应用能力或参考材料已变化”。
         self.assertEqual(self.model.invoke.call_count, 2)
 
     def test_segments_survive_restart_and_verify_catalog(self):
