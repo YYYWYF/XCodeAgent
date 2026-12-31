@@ -12,6 +12,7 @@ import {
   LoadingOutlined,
   PictureOutlined,
   ReloadOutlined,
+  StopOutlined,
   UnorderedListOutlined
 } from '@ant-design/icons'
 import { Alert, Button, Input, Modal, Spin, Tag, Tooltip, Typography } from 'antd'
@@ -935,59 +936,64 @@ export default function UiDesignConfirmationPanel({
             {artifactView ? `共 ${pages.length} 个页面` : `${confirmedCount} / ${pages.length}`}
           </span>
         ) : null}
-        {actingPageIds.length > 0 || generatingPageIds.length > 0 ? (
-          <Button
-            className={cx('ui-design-refresh-btn')}
-            disabled={disabled || refreshing}
-            icon={<ReloadOutlined />}
-            loading={refreshing}
-            onClick={refreshUiDesigns}
-            title="刷新查看后台生成池最新进度"
-          >
-            刷新
-          </Button>
-        ) : null}
-        {artifactView && artifactPageId && selectedArtifactPage && !isPageDeleted(selectedArtifactPage) ? (
+        {actingPageIds.length > 0 || generatingPageIds.length > 0 || (artifactView && artifactPageId && selectedArtifactPage && !isPageDeleted(selectedArtifactPage)) ? (
           <div className={cx('ui-design-artifact-header-actions')}>
-            {!readOnly && artifactPageGenerating ? (
+            {actingPageIds.length > 0 || generatingPageIds.length > 0 ? (
               <Button
-                className={cx('ui-design-action-btn')}
-                danger
-                loading={cancellation.stopping.includes(artifactPageId)}
-                onClick={() => void cancelPageGeneration(artifactPageId)}
-                size="small"
-                title="停止本页生成，并等待后台退出"
-              >
-                {cancellation.stopping.includes(artifactPageId) || selectedArtifactPage.status === 'stopping' ? '正在停止' : '停止'}
-              </Button>
-            ) : !readOnly && selectedArtifactPage.code && generationSlotsFull ? (
-              <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
-                <Button className={cx('ui-design-artifact-regenerate-btn')} disabled icon={<ReloadOutlined />} size="small">
-                  换一换
-                </Button>
-              </Tooltip>
-            ) : !readOnly && selectedArtifactPage.code ? (
-              <Button
-                className={cx('ui-design-artifact-regenerate-btn')}
-                disabled={disabled || savingScreenshotBinding || !isPageActionable(selectedArtifactPage)}
+                className={cx('ui-design-refresh-btn')}
+                disabled={disabled || refreshing}
                 icon={<ReloadOutlined />}
-                onClick={() => submitPageAction(artifactPageId, 'regenerate')}
+                loading={refreshing}
+                onClick={refreshUiDesigns}
                 size="small"
-                title={!isPageActionable(selectedArtifactPage) ? '旧页面（需求未变更），无需重新生成' : '重新生成本页设计稿'}
+                title="刷新查看后台生成池最新进度"
               >
-                换一换
+                刷新
               </Button>
             ) : null}
-            {selectedArtifactPage.code ? (
-              <Button
-                className={cx('ui-design-preview-fullscreen-btn')}
-                icon={<FullscreenOutlined />}
-                onClick={() => setFullscreenPage(selectedArtifactPage)}
-                size="small"
-                title="放大查看设计稿"
-              >
-                放大
-              </Button>
+            {artifactView && artifactPageId && selectedArtifactPage && !isPageDeleted(selectedArtifactPage) ? (
+              <>
+                {!readOnly && artifactPageGenerating ? (
+                  <Button
+                    className={cx('ui-design-artifact-stop-btn')}
+                    icon={<StopOutlined />}
+                    loading={cancellation.stopping.includes(artifactPageId)}
+                    onClick={() => void cancelPageGeneration(artifactPageId)}
+                    size="small"
+                    title="停止本页生成，并等待后台退出"
+                  >
+                    {cancellation.stopping.includes(artifactPageId) || selectedArtifactPage.status === 'stopping' ? '正在停止' : '停止'}
+                  </Button>
+                ) : !readOnly && selectedArtifactPage.code && generationSlotsFull ? (
+                  <Tooltip title={`仅支持同时 ${MAX_CONCURRENT_UI_GENERATION} 个UI设计稿正在生成，请稍后...`}>
+                    <Button className={cx('ui-design-artifact-regenerate-btn')} disabled icon={<ReloadOutlined />} size="small">
+                      换一换
+                    </Button>
+                  </Tooltip>
+                ) : !readOnly && selectedArtifactPage.code ? (
+                  <Button
+                    className={cx('ui-design-artifact-regenerate-btn')}
+                    disabled={disabled || savingScreenshotBinding || !isPageActionable(selectedArtifactPage)}
+                    icon={<ReloadOutlined />}
+                    onClick={() => submitPageAction(artifactPageId, 'regenerate')}
+                    size="small"
+                    title={!isPageActionable(selectedArtifactPage) ? '旧页面（需求未变更），无需重新生成' : '重新生成本页设计稿'}
+                  >
+                    换一换
+                  </Button>
+                ) : null}
+                {selectedArtifactPage.code ? (
+                  <Button
+                    className={cx('ui-design-preview-fullscreen-btn')}
+                    icon={<FullscreenOutlined />}
+                    onClick={() => setFullscreenPage(selectedArtifactPage)}
+                    size="small"
+                    title="放大查看设计稿"
+                  >
+                    放大
+                  </Button>
+                ) : null}
+              </>
             ) : null}
           </div>
         ) : null}
@@ -1000,7 +1006,7 @@ export default function UiDesignConfirmationPanel({
           <LoadingOutlined spin />
           <span>
             {matchingDefaultScreenshots
-              ? generationProgress?.message || '正在分析上传截图与页面的默认参考关系，匹配完成后将自动绑定并开放选择…'
+              ? generationProgress?.message || '正在分析上传的原型/截图与页面的默认参考关系，匹配完成后将自动绑定并开放选择…'
               : '正在加载页面默认参考绑定，请稍候…'}
           </span>
         </div>
@@ -1410,7 +1416,7 @@ export default function UiDesignConfirmationPanel({
                                   else submitPageAction(pageId, 'regenerate')
                                 }}
                                 title={syncingScreenshotReferences
-                                  ? matchingDefaultScreenshots ? '正在分析上传截图与页面的默认参考关系，请稍候…' : '正在加载页面参考绑定，请稍候…'
+                                  ? matchingDefaultScreenshots ? '正在分析上传的原型/截图与页面的默认参考关系，请稍候…' : '正在加载页面参考绑定，请稍候…'
                                   : !isPageActionable(page) ? '旧页面（需求未变更），无需重新生成'
                                   : selectedTemplateId ? '使用所选模板生成本页设计稿' : '直接按需求生成本页设计稿'}
                                 type="primary"

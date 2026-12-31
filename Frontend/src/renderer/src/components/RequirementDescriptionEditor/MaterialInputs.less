@@ -280,43 +280,70 @@
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
+  gap: 4px;
   min-height: 22px;
-  padding: 1px 7px;
+  padding: 1px 9px;
   border: 1px solid transparent;
   border-radius: 999px;
   color: var(--modal-text-secondary);
   font-size: 12px;
   font-weight: 500;
+  line-height: 18px;
   white-space: nowrap;
+
+  .anticon {
+    font-size: 12px;
+    flex: none;
+  }
+}
+.@{class-prefix}-requirement-material-status-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: block;
+}
+.@{class-prefix}-requirement-material-status-icon--spin {
+  animation: requirement-material-status-spin 0.95s linear infinite;
+}
+@keyframes requirement-material-status-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
+// 待识别：中性柔和灰底，表示尚未进入执行。
 .@{class-prefix}-requirement-material-status--pending {
-  color: var(--modal-warning, var(--wb-warning));
-  border-color: color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 24%, transparent);
-  background: color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 12%, transparent);
+  color: var(--modal-text-secondary, var(--wb-text-secondary));
+  border-color: var(--modal-border-strong, var(--wb-border-strong));
+  background: var(--modal-surface-subtle, var(--wb-surface-subtle));
 }
+// 等待识别：琥珀暖黄 + 虚线描边 + 时钟图标，与正在执行的主题紫「识别中」一眼区分。
 .@{class-prefix}-requirement-material-status--queued {
-  color: var(--modal-accent, var(--wb-accent));
-  border-color: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 20%, transparent);
-  background: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 7%, transparent);
+  color: var(--modal-warning, var(--wb-warning));
+  border: 1px dashed color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 55%, transparent);
+  background: color-mix(in srgb, var(--modal-warning, var(--wb-warning)) 11%, transparent);
 }
+// 识别中：主题紫渐变轻底 + 实线紫边 + 旋转加载图标，突出当前活跃任务。
+.@{class-prefix}-requirement-material-status--recognizing {
+  border-color: color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 42%, transparent);
+  color: var(--modal-accent, var(--wb-accent));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 18%, transparent),
+    color-mix(in srgb, var(--modal-accent, var(--wb-accent)) 9%, transparent)
+  );
+  font-weight: 600;
+}
+// 识别成功：翠绿语义色 + 勾选图标。
 .@{class-prefix}-requirement-material-status--recognized {
   color: var(--modal-success, var(--wb-development-completed));
-  border-color: color-mix(in srgb, var(--modal-success, var(--wb-development-completed)) 24%, transparent);
+  border-color: color-mix(in srgb, var(--modal-success, var(--wb-development-completed)) 38%, transparent);
   background: color-mix(in srgb, var(--modal-success, var(--wb-development-completed)) 12%, transparent);
 }
+// 识别失败：警示红底红边 + 失败图标。
 .@{class-prefix}-requirement-material-status--failed {
   color: var(--modal-danger, var(--wb-danger));
-  border-color: color-mix(in srgb, var(--modal-danger, var(--wb-danger)) 24%, transparent);
-  background: color-mix(in srgb, var(--modal-danger, var(--wb-danger)) 12%, transparent);
-}
-.@{class-prefix}-requirement-material-status--recognizing {
-  padding: 1px 8px;
-  border: 1px solid color-mix(in srgb, var(--modal-accent) 24%, transparent);
-  border-radius: 999px;
-  color: var(--modal-accent);
-  background: color-mix(in srgb, var(--modal-accent) 12%, transparent);
-  font-weight: 500;
+  border-color: color-mix(in srgb, var(--modal-danger, var(--wb-danger)) 44%, transparent);
+  background: color-mix(in srgb, var(--modal-danger, var(--wb-danger)) 13%, transparent);
 }
 
 .@{class-prefix}-requirement-material-entry {

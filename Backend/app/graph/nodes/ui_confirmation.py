@@ -36,9 +36,10 @@ from app.services.product_plan import (
     require_current_product_plan,
 )
 from app.services.requirement_material_images import read_ui_reference_images
-from app.services.requirement_material_matching import apply_default_screenshot_bindings
+from app.services.ui_design_html_reference import enrich_html_reference_results
+from app.services.requirement_material_matching import apply_default_reference_bindings
 from app.services.requirement_materials import (
-    list_unbound_screenshot_matching_inputs,
+    list_unbound_reference_matching_inputs,
     visual_references_by_page,
 )
 from app.services.ui_design_generation_pool import (
@@ -842,6 +843,7 @@ async def _enqueue_ui_design_generation(
         workspace, state.get("active_thread_id", ""), list(spec_pages.values()), _deleted_page_ids(state),
     ) if any(isinstance(item, dict) and item.get("action") == "regenerate" for item in raw_actions) else {}
     reference_image_cache: dict[tuple[str, ...], tuple[dict[str, Any], ...]] = {}
+    reference_results_cache: dict[tuple[str, ...], tuple[dict[str, Any], ...]] = {}
     existing_pages = {str(p.get("pageId") or ""): p for p in pages}
 
     # 解析 action：支持单页 {pageId, action, templateId?} 或批量 {actions:[...]}。
@@ -887,6 +889,16 @@ async def _enqueue_ui_design_generation(
             except (OSError, ValueError):
                 raise ValueError("页面引用的截图无法读取，请重新选择后再生成。") from None
             reference_image_cache[image_material_ids] = tuple(images)
+        recognition_results: tuple[dict[str, Any], ...] = ()
+        if selection:
+            if material_ids not in reference_results_cache:
+                reference_results_cache[material_ids] = await asyncio.to_thread(
+                    enrich_html_reference_results,
+                    workspace,
+                    state.get("active_thread_id", ""),
+                    selection["recognitionResults"],
+                )
+            recognition_results = reference_results_cache[material_ids]
         tasks.append(
             UiDesignGenerationTask(
                 workspace=workspace,
@@ -901,7 +913,7 @@ async def _enqueue_ui_design_generation(
                 screenshot_visual_notes=selection["visualNotes"] if selection else (),
                 screenshot_material_ids=material_ids,
                 screenshot_reference_images=reference_image_cache.get(image_material_ids, ()),
-                reference_material_results=selection["recognitionResults"] if selection else (),
+                reference_material_results=recognition_results,
                 design_report_context=report_context,
             )
         )
@@ -1303,20 +1315,22 @@ async def _prepare_default_screenshot_bindings(state: ProjectState, ui_designs: 
         return
     candidate_pages = [page for page in pages if _page_id(page) in pending_ids]
     try:
-        unbound, images = list_unbound_screenshot_matching_inputs(workspace, thread_id, candidate_pages, deleted_ids)
+        unbound, images, html_docs = list_unbound_reference_matching_inputs(
+            workspace, thread_id, candidate_pages, deleted_ids,
+        )
     except (OSError, ValueError):
         return
-    if not unbound or not images:
+    if not unbound or (not images and not html_docs):
         return
     ready_count = sum(1 for item in design_pages if item.get("status") == "confirmed")
     _emit_progress(
-        "正在分析上传截图与页面的默认参考关系…",
+        "正在分析上传的原型/截图与页面的默认参考关系…",
         ready=ready_count,
         total=len(design_pages),
         pages=design_pages,
         matching_screenshots=True,
     )
-    await asyncio.to_thread(apply_default_screenshot_bindings, workspace, thread_id, candidate_pages, deleted_ids)
+    await asyncio.to_thread(apply_default_reference_bindings, workspace, thread_id, candidate_pages, deleted_ids)
 
 
 def _persist_ui_designs(state: ProjectState, ui_designs: dict[str, Any]) -> None:

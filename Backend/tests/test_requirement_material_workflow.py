@@ -296,6 +296,85 @@ class RequirementMaterialModelInputTests(unittest.TestCase):
         self.assertIn("persisted-ui-recognition", message.content[0]["text"])
         self.assertIn("do not repeat material recognition", message.content[0]["text"])
         self.assertIn("Never add, rename or remove product facts", message.content[0]["text"])
+        self.assertIn("PRIMARY VISUAL BLUEPRINT", message.content[0]["text"])
+        self.assertLess(
+            message.content[0]["text"].index("--- PERSISTED VISUAL REFERENCE MATERIALS"),
+            message.content[0]["text"].index("--- INJECTED antd-ui-design SKILL.md"),
+            "选定视觉参考材料时应置于 SKILL.md 之前作为主视觉依据",
+        )
+
+    def test_html_visual_reference_extracts_dom_css_and_prioritizes_fidelity_over_default_protable(self):
+        """HTML 参考材料提取真实 DOM 与同包 CSS 并置于 SKILL.md 之前；默认模式仍保持通用规则。"""
+        import hashlib, tempfile
+        from app.services.ui_design_html_reference import extract_html_visual_reference
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp).resolve()
+            batch_id = "a" * 64
+            batch_dir = ws / ".devagentstudio" / "inputs" / "materials" / batch_id
+            (batch_dir / "css").mkdir(parents=True)
+            html_bytes = (
+                '<!DOCTYPE html><html><head><link rel="stylesheet" href="css/desk.css"></head>'
+                '<body><header class="topbar"><h1>排期评审台</h1></header>'
+                '<main class="gantt-stage"><div class="swimlane">研发组</div></main>'
+                '<script>const TEAM_COLOR = {"零售应用组":"#3B82F6"};</script></body></html>'
+            ).encode("utf-8")
+            (batch_dir / "index.html").write_bytes(html_bytes)
+            (batch_dir / "css" / "desk.css").write_text(
+                ':root{--bg:#F3F5F9;--brand:#2563EB}\n.gantt-stage{display:grid;grid-template-columns:220px 1fr}',
+                encoding="utf-8",
+            )
+            record = RequirementDocumentRecord(
+                materialId=hashlib.sha256(b"index.html\0" + html_bytes).hexdigest(),
+                name="index.html",
+                kind="html",
+                relativePath=f"inputs/materials/{batch_id}/index.html",
+                mediaType="text/html",
+                sha256=hashlib.sha256(html_bytes).hexdigest(),
+                size=len(html_bytes),
+                observations="甘特排期评审工作台",
+                visualNotes="左220px泳道右时间轴",
+            )
+            excerpt = extract_html_visual_reference(ws, record)
+            self.assertIsNotNone(excerpt)
+            self.assertIn('class="gantt-stage"', excerpt["htmlStructure"])
+            self.assertIn("--brand:#2563EB", excerpt["cssStyles"])
+            self.assertIn("TEAM_COLOR", excerpt["visualHints"])
+
+        model = MagicMock()
+        model.bind.return_value.stream.return_value = [SimpleNamespace(content=FAKE_CODE)]
+        settings = Settings(ui_design_max_retries=0)
+        with patch("app.services.ui_design_generator.Settings.from_env", return_value=settings), \
+             patch("app.services.ui_design_generator.create_chat_model", return_value=model), \
+             patch("app.services.ui_design_generator.validate_page_code", return_value=(True, "")):
+            # 1. 有 HTML 参考材料：高保真视觉块置于 SKILL.md 前，包含真实 DOM/CSS，不强制退回 ProTable。
+            generate_page_react_code(
+                {"pageId": "schedule"}, "ScheduleDesk",
+                reference_material_results=({
+                    "kind": "html",
+                    "name": "index.html",
+                    "observations": "甘特排期评审工作台",
+                    "visualNotes": "左220px泳道右时间轴",
+                    "visualExcerpt": excerpt,
+                },),
+            )
+            html_prompt = model.bind.return_value.stream.call_args.args[0]
+            self.assertIn("--- REFERENCE HTML/CSS VISUAL SOURCE", html_prompt)
+            self.assertIn("--brand:#2563EB", html_prompt)
+            self.assertIn('class="gantt-stage"', html_prompt)
+            self.assertIn("DO NOT FLATTEN CUSTOM LAYOUTS INTO ProTable", html_prompt)
+            self.assertIn('data-preview-only="true"', html_prompt)
+            self.assertNotIn("Default to ProTable when unsure", html_prompt)
+            self.assertLess(
+                html_prompt.index("--- REFERENCE HTML/CSS VISUAL SOURCE"),
+                html_prompt.index("--- INJECTED antd-ui-design SKILL.md"),
+            )
+
+            # 2. 无参考材料（默认模式）：保持通用 AntD/ProTable 规则不变。
+            generate_page_react_code({"pageId": "schedule"}, "ScheduleDesk")
+            default_prompt = model.bind.return_value.stream.call_args.args[0]
+            self.assertIn("Default to ProTable when unsure", default_prompt)
+            self.assertNotIn("--- PERSISTED VISUAL REFERENCE MATERIALS", default_prompt)
 
     def test_material_connection_does_not_inherit_other_provider_credentials(self):
         """换地址或协议必须配置独立密钥，转发模式不能意外使用旧直连秘密。"""

@@ -20,12 +20,58 @@ function ImageThumbnail({ file }: { file: File }): ReactElement {
     <span className={cx('requirement-material-thumbnail')} aria-label="正在准备缩略图" />
 }
 
-/** 显示新建表单统一材料状态，文案不暗示失败项已经参与需求合并。 */
+/** 渲染材料状态对应的轻量语义矢量图标，继承当前状态色且不依赖 DOM 注入。 */
+function MaterialStatusIcon({ variant }: { variant: 'pending' | 'queued' | 'recognizing' | 'recognized' | 'failed' }): ReactElement {
+  if (variant === 'recognizing') {
+    return (
+      <svg className={cx('requirement-material-status-icon', 'requirement-material-status-icon--spin')}
+        viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1.8" />
+        <path d="M13.5 8a5.5 5.5 0 0 0-5.5-5.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  if (variant === 'queued') {
+    return (
+      <svg className={cx('requirement-material-status-icon')} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M8 4.8V8l2.2 1.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    )
+  }
+  if (variant === 'recognized') {
+    return (
+      <svg className={cx('requirement-material-status-icon')} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M5.4 8.1l1.8 1.8 3.5-3.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    )
+  }
+  if (variant === 'failed') {
+    return (
+      <svg className={cx('requirement-material-status-icon')} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M6 6l4 4M10 6l-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  return (
+    <svg className={cx('requirement-material-status-icon')} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="5" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.5 2.5" />
+    </svg>
+  )
+}
+
+/** 显示新建表单统一材料状态（配语义图标与区分色系），文案不暗示失败项已经参与上下文。 */
 export function MaterialStatus({ status, queued = false }: { status: RequirementImageDraft['status']; queued?: boolean }): ReactElement {
   const waiting = status === 'pending' && queued
+  const variant = waiting ? 'queued' : status
   const text = status === 'pending' ? waiting ? '等待识别' : '待识别' : status === 'recognizing' ? '识别中' :
     status === 'recognized' ? '识别成功' : '识别失败'
-  return <span className={cx('requirement-material-status', `requirement-material-status--${waiting ? 'queued' : status}`)}>{text}</span>
+  return <span className={cx('requirement-material-status', `requirement-material-status--${variant}`)}>
+    <MaterialStatusIcon variant={variant} />
+    <span>{text}</span>
+  </span>
 }
 
 /**

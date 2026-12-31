@@ -153,6 +153,8 @@ const safeAntd = createSafeAntd()
 
 // 挂到全局，供编译后的设计稿代码消费。
 // 用一个命名空间对象收敛，避免污染 window 顶层过多。
+// 注意：dayjs 是 CommonJS 默认函数导出，直接暴露可调用函数 dayjsFn，
+// 避免 esbuild 的 `import * as dayjs` 命名空间壳（无 __esModule）被 sucrase 二次包装导致 `_dayjs2.default.call is not a function`。
 const runtime = {
   React,
   ReactDOM,
@@ -160,7 +162,7 @@ const runtime = {
   antd: safeAntd,
   antdIcons,
   proComponents,
-  dayjs
+  dayjs: dayjsFn
 } as const
 
 ;(globalThis as unknown as Record<string, unknown>).__DESIGN_RUNTIME__ = runtime

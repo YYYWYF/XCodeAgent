@@ -10,8 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.graph.nodes.ui_confirmation import ui_confirmation
-from app.services.requirement_material_matching import apply_default_screenshot_bindings
+from app.services.requirement_material_matching import apply_default_reference_bindings
 from app.services.requirement_materials import (
+    RequirementDocumentRecord,
     RequirementImageRecord,
     RequirementMaterialBinding,
     requirement_material_references,
@@ -83,7 +84,7 @@ class RequirementMaterialMatchingTests(unittest.TestCase):
             ]
         }, ensure_ascii=False)
         with patch("app.services.requirement_material_matching._invoke_matching_model", return_value=response) as invoke:
-            saved = apply_default_screenshot_bindings(
+            saved = apply_default_reference_bindings(
                 self.root, "design-thread", self.pages, {"deleted_page"},
             )
         invoke.assert_called_once()
@@ -114,7 +115,7 @@ class RequirementMaterialMatchingTests(unittest.TestCase):
             ),
         )
         with patch("app.services.requirement_material_matching._invoke_matching_model") as invoke:
-            saved = apply_default_screenshot_bindings(
+            saved = apply_default_reference_bindings(
                 self.root, "design-thread", self.pages, {"deleted_page"},
             )
         invoke.assert_not_called()
@@ -128,13 +129,13 @@ class RequirementMaterialMatchingTests(unittest.TestCase):
         """无截图时不调用模型；匹配模型异常或坏输出不抛异常且不污染原清单。"""
         write_requirement_materials(self.metadata, "empty-thread", [])
         with patch("app.services.requirement_material_matching._invoke_matching_model") as invoke:
-            self.assertEqual(apply_default_screenshot_bindings(self.root, "empty-thread", self.pages, set()), [])
+            self.assertEqual(apply_default_reference_bindings(self.root, "empty-thread", self.pages, set()), [])
         invoke.assert_not_called()
 
         with patch("app.services.requirement_material_matching._invoke_matching_model",
                    side_effect=RuntimeError("secret upstream error")), \
              self.assertLogs("app.services.requirement_material_matching", "WARNING") as logs:
-            self.assertEqual(apply_default_screenshot_bindings(self.root, "design-thread", self.pages, {"deleted_page"}), [])
+            self.assertEqual(apply_default_reference_bindings(self.root, "design-thread", self.pages, {"deleted_page"}), [])
         self.assertNotIn("secret upstream error", "\n".join(logs.output))
         self.assertEqual(
             requirement_material_references(str(self.root), "design-thread", self.pages, {"deleted_page"})["pageBindings"],
@@ -153,7 +154,7 @@ class RequirementMaterialMatchingTests(unittest.TestCase):
             "note": "额外顶层说明",
         }, ensure_ascii=False)
         with patch("app.services.requirement_material_matching._invoke_matching_model", return_value=response):
-            saved = apply_default_screenshot_bindings(self.root, "design-thread", self.pages, {"deleted_page"})
+            saved = apply_default_reference_bindings(self.root, "design-thread", self.pages, {"deleted_page"})
         self.assertEqual([item.pageId for item in saved], ["orders"])
 
     def test_ui_confirmation_first_entry_persists_matched_default_binding_before_interrupt(self) -> None:
@@ -236,6 +237,98 @@ class RequirementMaterialMatchingTests(unittest.TestCase):
                 requirement_material_references(str(root.parent), "rev-thread", bundle.plan["pages"], set())["pageBindings"],
                 [],
             )
+
+    def test_html_only_workspace_auto_binds_matched_pages_and_excludes_prd_documents(self) -> None:
+        """仅上传 HTML 原型（无截图）时也能自动匹配绑定 mode=materials，且普通 PRD 文档不进入视觉候选。"""
+        html_id = "a" * 64
+        prd_id = "b" * 64
+        html_doc = RequirementDocumentRecord(
+            materialId=html_id,
+            name="研发需求排期评审.html",
+            kind="html",
+            relativePath=f"inputs/materials/{'c' * 64}/研发需求排期评审.html",
+            mediaType="text/html",
+            sha256=html_id,
+            size=1024,
+            observations="单文件排期评审台原型，含甘特主表、影响分析与变更日志。",
+            visualNotes="浅灰蓝底、顶栏、六列指标卡、泳道甘特图。",
+            sourceLocations=[{"text": "顶栏含撤销与导出", "source": "行 10", "certainty": "fact"}],
+        )
+        prd_doc = RequirementDocumentRecord(
+            materialId=prd_id,
+            name="需求说明.docx",
+            kind="document",
+            relativePath=f"inputs/materials/{'d' * 64}/需求说明.docx",
+            mediaType="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            sha256=prd_id,
+            size=512,
+            observations="纯文字 PRD 文档",
+        )
+        write_requirement_materials(self.metadata, "html-only-thread", [], [html_doc, prd_doc])
+        pages = [
+            {"pageId": "schedule", "name": "排期评审台", "path": "/schedule", "description": "甘特图排期总表"},
+            {"pageId": "about", "name": "关于我们", "path": "/about", "description": "静态介绍"},
+        ]
+        response = json.dumps({
+            "matches": [
+                {"pageId": "schedule", "materialId": html_id, "matched": True, "reason": "排期台原型高度吻合"},
+                {"pageId": "about", "materialId": prd_id, "matched": True, "reason": "PRD 文档不应作为 UI 视觉绑定"},
+            ]
+        }, ensure_ascii=False)
+        captured_payloads: list[dict] = []
+
+        def fake_invoke(payload_json: str, *_args, **_kwargs) -> str:
+            """记录送入模型的候选载荷并返回合成匹配响应。"""
+            captured_payloads.append(json.loads(payload_json))
+            return response
+
+        with patch("app.services.requirement_material_matching._invoke_matching_model", side_effect=fake_invoke):
+            saved = apply_default_reference_bindings(self.root, "html-only-thread", pages, set())
+        self.assertEqual(len(captured_payloads), 1)
+        self.assertEqual([item["materialId"] for item in captured_payloads[0]["htmlPrototypes"]], [html_id])
+        self.assertEqual(captured_payloads[0]["screenshots"], [])
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].pageId, "schedule")
+        self.assertEqual(saved[0].mode, "materials")
+        self.assertEqual(saved[0].materialIds, [html_id])
+        self.assertIsNone(saved[0].primaryMaterialId)
+
+    def test_mixed_html_and_screenshot_prefers_html_on_tie_and_binds_per_page(self) -> None:
+        """同时上传 HTML 原型与 UI 截图时，各页按实际吻合类型绑定；同页同时命中两类时确定性优先 HTML 原型。"""
+        html_id = "e" * 64
+        html_doc = RequirementDocumentRecord(
+            materialId=html_id,
+            name="订单工作台.html",
+            kind="html",
+            relativePath=f"inputs/materials/{'f' * 64}/订单工作台.html",
+            mediaType="text/html",
+            sha256=html_id,
+            size=2048,
+            observations="订单管理列表原型",
+            visualNotes="顶部筛选+表格",
+        )
+        write_requirement_materials(self.metadata, "mixed-thread", self.images, [html_doc])
+        pages = [
+            {"pageId": "orders", "name": "订单管理", "path": "/orders", "description": "订单筛选与表格"},
+            {"pageId": "dashboard", "name": "经营看板", "path": "/dashboard", "description": "销售折线图仪表盘"},
+        ]
+        # 故意把 orders 的截图匹配写在 HTML 匹配之前，验证确定性 HTML 优先规则。
+        response = json.dumps({
+            "matches": [
+                {"pageId": "orders", "materialId": self.images[0].material_id, "matched": True, "reason": "截图匹配"},
+                {"pageId": "orders", "materialId": html_id, "matched": True, "reason": "HTML 原型匹配"},
+                {"pageId": "dashboard", "materialId": self.images[1].material_id, "matched": True, "reason": "仅截图匹配"},
+            ]
+        }, ensure_ascii=False)
+        with patch("app.services.requirement_material_matching._invoke_matching_model", return_value=response):
+            saved = apply_default_reference_bindings(self.root, "mixed-thread", pages, set())
+        by_page = {item.pageId: item for item in saved}
+        self.assertEqual(by_page["orders"].mode, "materials")
+        self.assertEqual(by_page["orders"].materialIds, [html_id])
+        self.assertIsNone(by_page["orders"].primaryMaterialId)
+        self.assertEqual(by_page["dashboard"].mode, "images")
+        self.assertEqual(by_page["dashboard"].materialIds, [self.images[1].material_id])
+        self.assertEqual(by_page["dashboard"].primaryMaterialId, self.images[1].material_id)
 
 
 if __name__ == "__main__":

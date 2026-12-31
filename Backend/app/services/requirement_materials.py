@@ -452,16 +452,17 @@ def requirement_material_references(
     )
 
 
-def list_unbound_screenshot_matching_inputs(
+def list_unbound_reference_matching_inputs(
     workspace: str | Path, thread_id: str, pages: list[dict], deleted_ids: set[str],
-) -> tuple[list[dict], list[RequirementImageRecord]]:
-    """返回当前线程下尚未有绑定的有效页面与已识别截图，无候选时直接返回空集合。"""
+) -> tuple[list[dict], list[RequirementImageRecord], list[RequirementDocumentRecord]]:
+    """返回当前线程下尚未有绑定的有效页面、已识别截图及 HTML 原型；无候选时返回空集合。"""
     loaded = _read_manifest(workspace, thread_id)
     if loaded is None:
-        return [], []
+        return [], [], []
     manifest, _ = loaded
-    if not manifest.images:
-        return [], []
+    html_documents = [doc for doc in manifest.documents if doc.kind == "html"]
+    if not manifest.images and not html_documents:
+        return [], [], []
     targets = _reference_pages(pages, deleted_ids)
     bound_ids = {item.pageId for item in manifest.page_bindings}
     unbound = [
@@ -470,14 +471,14 @@ def list_unbound_screenshot_matching_inputs(
         and (page_id := str(page.get("pageId") or page.get("id") or "").strip()) in targets
         and page_id not in bound_ids
     ]
-    return unbound, list(manifest.images)
+    return unbound, list(manifest.images), html_documents
 
 
-def save_default_screenshot_bindings(
+def save_default_reference_bindings(
     workspace: str | Path, thread_id: str, pages: list[dict], deleted_ids: set[str],
     bindings: list[RequirementMaterialBinding],
 ) -> list[RequirementMaterialBinding]:
-    """仅向尚无任何绑定的有效页面追加默认截图绑定，绝不覆盖用户既有选择或显式停用。"""
+    """仅向尚无任何绑定的有效页面追加默认参考绑定（截图或 HTML 原型），绝不覆盖用户既有选择或显式停用。"""
     if not bindings:
         return []
     loaded = _read_manifest(workspace, thread_id)
@@ -486,13 +487,20 @@ def save_default_screenshot_bindings(
     manifest, original = loaded
     targets = _reference_pages(pages, deleted_ids)
     known_images = {image.material_id for image in manifest.images}
+    known_htmls = {doc.material_id for doc in manifest.documents if doc.kind == "html"}
     existing_ids = {item.pageId for item in manifest.page_bindings}
     accepted: list[RequirementMaterialBinding] = []
     seen_pages: set[str] = set()
     for item in bindings:
-        if (item.mode != "images" or item.pageId not in targets or item.pageId in existing_ids
-                or item.pageId in seen_pages or not item.materialIds
-                or any(material_id not in known_images for material_id in item.materialIds)):
+        if item.pageId not in targets or item.pageId in existing_ids or item.pageId in seen_pages or not item.materialIds:
+            continue
+        if item.mode == "images":
+            if any(material_id not in known_images for material_id in item.materialIds):
+                continue
+        elif item.mode == "materials":
+            if len(item.materialIds) != 1 or item.primaryMaterialId is not None or item.materialIds[0] not in known_htmls:
+                continue
+        else:
             continue
         seen_pages.add(item.pageId)
         accepted.append(item)

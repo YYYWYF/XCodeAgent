@@ -1409,7 +1409,7 @@ test('两张截图联合识别中加入HTML和PRD只排队，两个识别中标�
     assert.equal(html.props.queued, true)
     assert.equal(html.props.draft.status, 'pending', '排队仅是临时显示，不新增存储状态')
     assert.ok(html.findAllByType('span').some((item) => item.props.className?.includes('requirement-material-status--queued') &&
-      item.children.join('') === '等待识别'))
+      item.findAllByType('span').some((child) => child.children.join('') === '等待识别')))
     assert.match(JSON.stringify(root.toJSON()), /已加入识别队列，当前识别结束后会自动开始/)
     assert.equal(html.findAll((item) => item.props.className?.includes('progress-character')).length, 0, '排队提示不使用识别动画')
     assert.equal(fileRow('需求.md').props.queued, true)

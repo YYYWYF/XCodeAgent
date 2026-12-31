@@ -575,56 +575,93 @@
   gap: 8px;
 }
 
-// 换一换会触发页面重新生成，采用主题紫次级强调样式；放大/缩小仅为视图切换，使用更轻的中性工具样式以区分权重。
-.@{class-prefix}-ui-design-artifact-regenerate-btn.ant-btn {
+// 统一设计稿头部工具按钮（刷新 / 停止 / 换一换 / 放大 / 缩小）的尺寸、圆角与间距节奏，按语义区分权重并适配明暗主题。
+.@{class-prefix}-ui-design-refresh-btn.ant-btn,
+.@{class-prefix}-ui-design-artifact-stop-btn.ant-btn,
+.@{class-prefix}-ui-design-artifact-regenerate-btn.ant-btn,
+.@{class-prefix}-ui-design-preview-fullscreen-btn.ant-btn,
+.@{class-prefix}-ui-design-fullscreen-toggle.ant-btn {
+  display: inline-flex;
   flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
   align-self: center;
-  border: 1px solid var(--wb-accent-border);
-  border-radius: 7px;
-  color: var(--wb-accent);
-  background: var(--wb-accent-soft);
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   box-shadow: none;
+  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 
-  &:hover:not(:disabled), &:focus:not(:disabled) {
-    border-color: var(--wb-accent);
-    color: var(--wb-accent-hover);
-    background: color-mix(in srgb, var(--wb-accent) 14%, var(--wb-surface));
+  > .anticon {
+    font-size: 13px;
+    margin-right: 0;
   }
+
+  > .anticon + span,
+  > span + .anticon {
+    margin-left: 0;
+  }
+
   &:focus-visible {
     outline: 2px solid var(--wb-accent-border);
     outline-offset: 2px;
   }
+
   &:disabled, &:disabled:hover, &:disabled:focus {
     border-color: var(--wb-border);
-    color: var(--wb-text-secondary);
+    color: var(--wb-text-tertiary);
     background: var(--wb-surface-subtle);
     box-shadow: none;
+    cursor: not-allowed;
   }
 }
 
+// 「刷新」「换一换」采用主题紫轻量强调，与紫色主题和进度提示呼应。
+.@{class-prefix}-ui-design-refresh-btn.ant-btn,
+.@{class-prefix}-ui-design-artifact-regenerate-btn.ant-btn {
+  border: 1px solid var(--wb-accent-border);
+  color: var(--wb-accent);
+  background: var(--wb-accent-soft);
+
+  &:hover:not(:disabled), &:focus:not(:disabled) {
+    border-color: var(--wb-accent);
+    color: var(--wb-accent-hover);
+    background: color-mix(in srgb, var(--wb-accent) 16%, var(--wb-surface));
+  }
+}
+
+// 「停止」采用克制的柔红警示样式，与其余操作形成明确视觉区隔。
+.@{class-prefix}-ui-design-artifact-stop-btn.ant-btn {
+  border: 1px solid color-mix(in srgb, var(--wb-danger) 38%, transparent);
+  color: var(--wb-danger);
+  background: color-mix(in srgb, var(--wb-danger) 8%, var(--wb-surface));
+
+  &:hover:not(:disabled), &:focus:not(:disabled) {
+    border-color: var(--wb-danger);
+    color: var(--wb-danger);
+    background: color-mix(in srgb, var(--wb-danger) 15%, var(--wb-surface));
+  }
+}
+
+// 「放大」「缩小」为纯视图切换，保持中性轻量工具风格。
 .@{class-prefix}-ui-design-preview-fullscreen-btn.ant-btn,
 .@{class-prefix}-ui-design-fullscreen-toggle.ant-btn {
-  flex: 0 0 auto;
   border: 1px solid var(--wb-border-strong);
-  border-radius: 7px;
   color: var(--wb-text-secondary);
   background: var(--wb-surface);
   font-weight: 400;
-  box-shadow: none;
 
   &:hover:not(:disabled), &:focus:not(:disabled) {
     border-color: var(--wb-accent-border);
     color: var(--wb-text);
     background: var(--wb-surface-hover);
   }
-  &:focus-visible {
-    outline: 2px solid var(--wb-accent-border);
-    outline-offset: 2px;
-  }
 }
-
-.@{class-prefix}-ui-design-preview-fullscreen-btn.ant-btn { align-self: center; }
 
 // 进入 UI 设计稿阶段正在分析上传截图默认绑定或同步页面参考时的提示条，沿用明暗主题紫色令牌。
 .@{class-prefix}-ui-design-reference-matching-banner {
